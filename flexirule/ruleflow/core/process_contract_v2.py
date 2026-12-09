@@ -153,9 +153,7 @@ def _normalize_capabilities(
 
 	dry_run_behavior = capabilities.get("dry_run_behavior", "simulate")
 	if not isinstance(dry_run_behavior, str) or dry_run_behavior not in {"simulate", "execute"}:
-		raise frappe.ValidationError(
-			_("Process contract dry_run_behavior must be 'simulate' or 'execute'")
-		)
+		raise frappe.ValidationError(_("Process contract dry_run_behavior must be 'simulate' or 'execute'"))
 	normalized["dry_run_behavior"] = dry_run_behavior
 	return normalized
 
