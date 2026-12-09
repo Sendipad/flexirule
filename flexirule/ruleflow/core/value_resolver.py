@@ -116,7 +116,11 @@ class DryRunPolicyResolver(CompiledResolver):
 
 	def resolve(self, context: dict) -> Any:
 		if context.get("_dry_run") and not self.dry_run_safe:
-			return None
+			raise ConditionEvaluationError(
+				"resolver_not_dry_run_safe",
+				"$",
+				"Resolver is not approved for dry-run execution",
+			)
 		return self.resolver.resolve(context)
 
 
