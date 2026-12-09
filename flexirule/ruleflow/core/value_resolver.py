@@ -2661,10 +2661,11 @@ def _register_builtins():
 	)
 
 
+_preexisting_resolver_keys = set(ValueResolver.REGISTRY)
 _register_builtins()
 
 
-# Core resolvers registered in this module are reviewed as side-effect-free.
-# Third-party registrations happen after module import and remain fail-closed by default.
-for _builtin_resolver_entry in ValueResolver.REGISTRY.values():
-	_builtin_resolver_entry["dry_run_safe"] = True
+# Only registrations created by this module are reviewed as side-effect-free.
+# Pre-existing and later third-party registrations remain fail-closed by default.
+for _builtin_resolver_key in set(ValueResolver.REGISTRY) - _preexisting_resolver_keys:
+	ValueResolver.REGISTRY[_builtin_resolver_key]["dry_run_safe"] = True
