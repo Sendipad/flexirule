@@ -1,6 +1,8 @@
 # Copyright (c) 2026, FlexiRule and contributors
 # For license information, please see license.txt
 
+from unittest.mock import patch
+
 import frappe
 from frappe.exceptions import ValidationError
 
@@ -73,3 +75,17 @@ class TestAuditReproductions(FlexiRuleTestCase):
 				handler.execute(action, context, engine)
 		finally:
 			frappe.delete_doc("Rule", sub_rule.name, force=True, ignore_permissions=True)
+
+
+	def test_async_document_action_enqueue_is_deferred_until_commit(self):
+		"""Async Create New actions must not escape the rule's transaction."""
+		handler = DocumentActionHandler()
+
+		with patch(
+			"flexirule.ruleflow.core.action_handlers.document_action.frappe.enqueue"
+		) as enqueue:
+			result = handler._create_new("ToDo", {}, {}, frappe._dict(), False, True)
+
+		self.assertEqual(result, {"enqueued": True, "doctype": "ToDo"})
+		enqueue.assert_called_once()
+		self.assertTrue(enqueue.call_args.kwargs["enqueue_after_commit"])
