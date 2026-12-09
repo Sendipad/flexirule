@@ -112,7 +112,7 @@ class TestFlexiRuleAPI(unittest.TestCase):
 		frappe.publish_realtime = mock_publish_realtime
 
 		try:
-			result = test_rule(self.rule.name, "ToDo", docnames=docnames_json)
+			result = test_rule(self.rule.name, "ToDo", docnames=docnames_json, dry_run=False)
 
 			self.assertTrue(result.get("multi"))
 			self.assertEqual(result.get("total"), 2)
