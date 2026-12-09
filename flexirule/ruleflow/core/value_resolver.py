@@ -1597,7 +1597,9 @@ class ValueResolver:
 						merged["operation"] = inner_op
 					return ValueResolver.compile_resolver_config(merged)
 				if family and operation and (family, operation) in ValueResolver.REGISTRY:
-					return _compile_registered_resolver(ValueResolver.REGISTRY[(family, operation)], val, None)
+					return _compile_registered_resolver(
+						ValueResolver.REGISTRY[(family, operation)], val, None
+					)
 				return ValueResolver.compile_resolver_config(val)
 
 			if mode == "expression":
