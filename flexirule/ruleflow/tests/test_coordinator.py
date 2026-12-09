@@ -562,3 +562,42 @@ class TestRuleCoordinator(FrappeTestCase):
 				)
 
 		engine_class.assert_not_called()
+
+
+	def test_async_worker_preserves_pre_rename_document_identity(self):
+		"""Rename events may legitimately carry different current and previous names."""
+		rule = self.create_test_rule("Async Rename Snapshot", event="After Rename")
+		rule.execution_mode = "Asynchronous"
+		rule.flags.ignore_validate = True
+		rule.save(ignore_permissions=True)
+
+		doc = frappe._dict(
+			{
+				"doctype": "ToDo",
+				"name": f"{self._test_prefix}-RENAMED",
+				"description": "Current name",
+			}
+		)
+		old_doc = frappe._dict(
+			{
+				"doctype": "ToDo",
+				"name": f"{self._test_prefix}-ORIGINAL",
+				"description": "Original name",
+			}
+		)
+		event_payload = RuleCoordinator._build_async_event_payload(
+			doc, rule, old_doc, "After Rename"
+		)
+
+		with mock.patch("flexirule.ruleflow.core.engine.RuleEngine") as engine_class:
+			engine = engine_class.return_value
+			RuleCoordinator.run_rule_background(
+				rule_name=rule.name,
+				doc_doctype=doc.doctype,
+				doc_name=doc.name,
+				event_payload=event_payload,
+			)
+
+		execution_context = engine_class.call_args.kwargs["execution_context"]
+		self.assertEqual(execution_context["old_doc"].name, old_doc.name)
+		self.assertEqual(engine.execute.call_args.args[0].name, doc.name)
