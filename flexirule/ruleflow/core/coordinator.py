@@ -193,7 +193,7 @@ class RuleCoordinator:
 			return None
 
 		if hasattr(doc, "as_dict") and callable(doc.as_dict):
-			data = doc.as_dict()
+			data = doc.as_dict(no_private_properties=True, convert_dates_to_str=True)
 		elif isinstance(doc, dict):
 			data = dict(doc)
 		else:
