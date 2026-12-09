@@ -921,8 +921,9 @@ class RuleCoordinator:
 				if previous_snapshot is not None and (
 					not isinstance(previous_snapshot, dict)
 					or previous_snapshot.get("doctype") != payload_doctype
-					or previous_snapshot.get("name") != payload_docname
+					or not previous_snapshot.get("name")
 				):
+					# Rename events legitimately have different old/current names.
 					raise frappe.ValidationError(_("Async previous-document snapshot identity mismatch."))
 
 				old_doc = frappe.get_doc(previous_snapshot) if previous_snapshot is not None else None
