@@ -105,6 +105,27 @@ class CompiledResolver:
 		raise NotImplementedError()
 
 
+class DryRunPolicyResolver(CompiledResolver):
+	"""Prevent unreviewed extension resolvers from executing during dry-run."""
+
+	__slots__ = ("resolver", "dry_run_safe")
+
+	def __init__(self, resolver: CompiledResolver, *, dry_run_safe: bool):
+		self.resolver = resolver
+		self.dry_run_safe = dry_run_safe
+
+	def resolve(self, context: dict) -> Any:
+		if context.get("_dry_run") and not self.dry_run_safe:
+			return None
+		return self.resolver.resolve(context)
+
+
+def _compile_registered_resolver(entry: dict[str, Any], config: dict, metadata: Any):
+	"""Compile a registered resolver and bind its explicit dry-run safety policy."""
+	resolver = entry["factory"](config, metadata)
+	return DryRunPolicyResolver(resolver, dry_run_safe=bool(entry.get("dry_run_safe", False)))
+
+
 class NoneResolver(CompiledResolver):
 	def resolve(self, context: dict) -> Any:
 		return None
@@ -1205,6 +1226,7 @@ class ValueResolver:
 			"supported_consumers": normalized_consumers,
 			"validate_config": validate_config,
 			"factory": factory,
+			"dry_run_safe": False,
 			"resolve": lambda cfg, ctx: factory(cfg, None).resolve(ctx),
 		}
 		invalidate_resolver_registry_fingerprint()
@@ -1514,7 +1536,7 @@ class ValueResolver:
 			entry = cls.REGISTRY[(family, operation)]
 			factory_context = dict(context_metadata) if isinstance(context_metadata, Mapping) else {}
 			factory_context["_flexvalue_consumer"] = consumer
-			return entry["factory"](config, factory_context)
+			return _compile_registered_resolver(entry, config, factory_context)
 
 		if mode == "template":
 			cls.validate_flex_value(flex_value, path=path, consumer=consumer)
@@ -1569,7 +1591,7 @@ class ValueResolver:
 						merged["operation"] = inner_op
 					return ValueResolver.compile_resolver_config(merged)
 				if family and operation and (family, operation) in ValueResolver.REGISTRY:
-					return ValueResolver.REGISTRY[(family, operation)]["factory"](val, None)
+					return _compile_registered_resolver(ValueResolver.REGISTRY[(family, operation)], val, None)
 				return ValueResolver.compile_resolver_config(val)
 
 			if mode == "expression":
@@ -1642,7 +1664,7 @@ class ValueResolver:
 		# Check if registered in unified REGISTRY
 		if family and operation and (family, operation) in ValueResolver.REGISTRY:
 			cfg = inner_dict if raw_inner else config
-			return ValueResolver.REGISTRY[(family, operation)]["factory"](cfg, None)
+			return _compile_registered_resolver(ValueResolver.REGISTRY[(family, operation)], cfg, None)
 
 		if family == "collection" or kind == "collection":
 			source = inner_dict.get("source") or config.get("source")
@@ -2634,3 +2656,9 @@ def _register_builtins():
 
 
 _register_builtins()
+
+
+# Core resolvers registered in this module are reviewed as side-effect-free.
+# Third-party registrations happen after module import and remain fail-closed by default.
+for _builtin_resolver_entry in ValueResolver.REGISTRY.values():
+	_builtin_resolver_entry["dry_run_safe"] = True
