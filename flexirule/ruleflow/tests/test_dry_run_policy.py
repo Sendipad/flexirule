@@ -45,7 +45,9 @@ class TestDryRunActionHandler(FrappeTestCase):
 
 	def test_new_plugin_handlers_are_simulated_by_default(self):
 		handler = _UntrustedPlugInHandler()
-		with patch.object(handler, "execute", side_effect=AssertionError("unsafe handler must not execute")) as execute:
+		with patch.object(
+			handler, "execute", side_effect=AssertionError("unsafe handler must not execute")
+		) as execute:
 			result, next_id = handler.execute_dry_run(self.action, {}, Mock())
 
 		execute.assert_not_called()
@@ -56,7 +58,9 @@ class TestDryRunActionHandler(FrappeTestCase):
 
 	def test_notification_and_document_actions_are_simulated(self):
 		for handler in (NotifyHandler(), DocumentActionHandler()):
-			with patch.object(handler, "execute", side_effect=AssertionError("side-effect handler must not execute")) as execute:
+			with patch.object(
+				handler, "execute", side_effect=AssertionError("side-effect handler must not execute")
+			) as execute:
 				result, next_id = handler.execute_dry_run(self.action, {}, Mock())
 
 			execute.assert_not_called()
@@ -66,7 +70,9 @@ class TestDryRunActionHandler(FrappeTestCase):
 
 	def test_plugin_subclass_must_redeclare_dry_run_opt_in(self):
 		handler = _InheritedOptInHandler()
-		with patch.object(handler, "execute", side_effect=AssertionError("inherited opt-in must not bypass policy")) as execute:
+		with patch.object(
+			handler, "execute", side_effect=AssertionError("inherited opt-in must not bypass policy")
+		) as execute:
 			result, next_id = handler.execute_dry_run(self.action, {}, Mock())
 
 		execute.assert_not_called()
