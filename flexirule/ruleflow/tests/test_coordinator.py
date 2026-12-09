@@ -24,6 +24,7 @@ class TestRuleCoordinator(FrappeTestCase):
 		import uuid
 
 		self._test_prefix = f"FRX_COORD_{uuid.uuid4().hex[:8]}"
+		setattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, set())
 		RuleCoordinator.clear_cache()
 
 	def tearDown(self):
@@ -41,6 +42,7 @@ class TestRuleCoordinator(FrappeTestCase):
 			)
 			for l in logs:
 				frappe.delete_doc("Rule Execution Log", l, force=True, ignore_permissions=True)
+		setattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, set())
 		RuleCoordinator.clear_cache()
 		super().tearDown()
 
@@ -528,3 +530,35 @@ class TestRuleCoordinator(FrappeTestCase):
 		self.assertEqual(enqueue.call_count, 2)
 		self.assertTrue(enqueue.call_args.kwargs["enqueue_after_commit"])
 		self.assertTrue(enqueue.call_args.kwargs["deduplicate"])
+		after_rollback.add.call_args.args[0]()
+
+
+	def test_async_worker_rejects_rule_changed_after_event_dispatch(self):
+		"""An event must not execute against a different rule definition."""
+		rule = self.create_test_rule("Async Stale Rule", event="On Change")
+		rule.execution_mode = "Asynchronous"
+		rule.flags.ignore_validate = True
+		rule.save(ignore_permissions=True)
+
+		doc = frappe._dict(
+			{
+				"doctype": "ToDo",
+				"name": f"{self._test_prefix}-STALE",
+				"description": "Captured event state",
+			}
+		)
+		event_payload = RuleCoordinator._build_async_event_payload(doc, rule, None, "On Change")
+
+		rule.description = "Updated after queueing"
+		rule.save(ignore_permissions=True)
+
+		with mock.patch("flexirule.ruleflow.core.engine.RuleEngine") as engine_class:
+			with self.assertRaises(frappe.ValidationError):
+				RuleCoordinator.run_rule_background(
+					rule_name=rule.name,
+					doc_doctype=doc.doctype,
+				doc_name=doc.name,
+				event_payload=event_payload,
+				)
+
+		engine_class.assert_not_called()
