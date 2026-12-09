@@ -132,7 +132,13 @@ def _parse_json_schema(value: Any, label: str) -> dict[str, Any]:
 def _normalize_capabilities(
 	process_operation: dict[str, Any], capabilities: dict[str, Any]
 ) -> dict[str, Any]:
+	# Dry-run execution is a separate opt-in and requires explicit declarations
+	# for every capability that proves the operation is pure. Do not infer safety
+	# from DocField defaults or legacy Process Operation metadata.
 	normalized = {
+		"_dry_run_capabilities_complete": all(
+			key in capabilities for key in ("writes_to", "has_side_effect", "transactional")
+		),
 		"requires_doc": bool(process_operation.get("requires_doc")),
 		"writes_to": process_operation.get("writes_to") or "None",
 		"allows_async": bool(process_operation.get("allows_async")),
