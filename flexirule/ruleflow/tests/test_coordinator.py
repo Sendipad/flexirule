@@ -24,7 +24,7 @@ class TestRuleCoordinator(FrappeTestCase):
 		import uuid
 
 		self._test_prefix = f"FRX_COORD_{uuid.uuid4().hex[:8]}"
-		setattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, set())
+		setattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, None)
 		RuleCoordinator.clear_cache()
 
 	def tearDown(self):
@@ -526,6 +526,7 @@ class TestRuleCoordinator(FrappeTestCase):
 			self.assertTrue(
 				RuleCoordinator._enqueue_after_commit_once(job_id, "flexirule.test.async_job", queue="default")
 			)
+			self.assertEqual(after_rollback.add.call_count, 2)
 
 		self.assertEqual(enqueue.call_count, 2)
 		self.assertTrue(enqueue.call_args.kwargs["enqueue_after_commit"])
