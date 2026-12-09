@@ -2,7 +2,7 @@
 # For license information, please see license.txt
 
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from frappe.tests.utils import FrappeTestCase
 
@@ -45,11 +45,10 @@ class TestDryRunActionHandler(FrappeTestCase):
 
 	def test_new_plugin_handlers_are_simulated_by_default(self):
 		handler = _UntrustedPlugInHandler()
-		handler.execute = Mock(side_effect=AssertionError("unsafe handler must not execute"))
+		with patch.object(handler, "execute", side_effect=AssertionError("unsafe handler must not execute")) as execute:
+			result, next_id = handler.execute_dry_run(self.action, {}, Mock())
 
-		result, next_id = handler.execute_dry_run(self.action, {}, Mock())
-
-		handler.execute.assert_not_called()
+		execute.assert_not_called()
 		self.assertEqual(next_id, "next")
 		self.assertTrue(result["dry_run"])
 		self.assertTrue(result["simulated"])
@@ -57,21 +56,20 @@ class TestDryRunActionHandler(FrappeTestCase):
 
 	def test_notification_and_document_actions_are_simulated(self):
 		for handler in (NotifyHandler(), DocumentActionHandler()):
-			handler.execute = Mock(side_effect=AssertionError("side-effect handler must not execute"))
-			result, next_id = handler.execute_dry_run(self.action, {}, Mock())
+			with patch.object(handler, "execute", side_effect=AssertionError("side-effect handler must not execute")) as execute:
+				result, next_id = handler.execute_dry_run(self.action, {}, Mock())
 
-			handler.execute.assert_not_called()
+			execute.assert_not_called()
 			self.assertEqual(next_id, "next")
 			self.assertTrue(result["simulated"])
 			self.assertTrue(result["side_effects_suppressed"])
 
 	def test_plugin_subclass_must_redeclare_dry_run_opt_in(self):
 		handler = _InheritedOptInHandler()
-		handler.execute = Mock(side_effect=AssertionError("inherited opt-in must not bypass policy"))
+		with patch.object(handler, "execute", side_effect=AssertionError("inherited opt-in must not bypass policy")) as execute:
+			result, next_id = handler.execute_dry_run(self.action, {}, Mock())
 
-		result, next_id = handler.execute_dry_run(self.action, {}, Mock())
-
-		handler.execute.assert_not_called()
+		execute.assert_not_called()
 		self.assertEqual(next_id, "next")
 		self.assertTrue(result["simulated"])
 		self.assertTrue(result["side_effects_suppressed"])
