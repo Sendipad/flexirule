@@ -76,14 +76,11 @@ class TestAuditReproductions(FlexiRuleTestCase):
 		finally:
 			frappe.delete_doc("Rule", sub_rule.name, force=True, ignore_permissions=True)
 
-
 	def test_async_document_action_enqueue_is_deferred_until_commit(self):
 		"""Async Create New actions must not escape the rule's transaction."""
 		handler = DocumentActionHandler()
 
-		with patch(
-			"flexirule.ruleflow.core.action_handlers.document_action.frappe.enqueue"
-		) as enqueue:
+		with patch("flexirule.ruleflow.core.action_handlers.document_action.frappe.enqueue") as enqueue:
 			result = handler._create_new("ToDo", {}, {}, frappe._dict(), False, True)
 
 		self.assertEqual(result, {"enqueued": True, "doctype": "ToDo"})
