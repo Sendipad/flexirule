@@ -7,6 +7,8 @@ from unittest.mock import Mock, patch
 from frappe.tests.utils import FrappeTestCase
 
 from flexirule.ruleflow.core.action_handlers import ActionHandler
+from flexirule.ruleflow.core.action_handlers.assignment import AssignmentHandler
+from flexirule.ruleflow.core.value_resolver import CompiledResolver, ValueResolver
 from flexirule.ruleflow.core.action_handlers.document_action import DocumentActionHandler
 from flexirule.ruleflow.core.action_handlers.simple_actions import NotifyHandler
 
@@ -87,3 +89,52 @@ class TestDryRunActionHandler(FrappeTestCase):
 
 		self.assertEqual(next_id, "next")
 		self.assertEqual(result, {"evaluated": True})
+
+	def test_legacy_jinja_custom_method_is_blocked_during_dry_run(self):
+		handler = AssignmentHandler()
+		template_context = handler._build_template_context({"_dry_run": True})
+
+		with patch("frappe.get_attr") as get_attr:
+			result = template_context["resolve"]("custom", method="my_app.api.send_external")
+
+		get_attr.assert_not_called()
+		self.assertIsNone(result)
+
+	def test_third_party_registered_resolver_is_blocked_during_dry_run(self):
+		resolver_key = ("test_extension", "external_call")
+		resolve_call = Mock(return_value="external result")
+
+		class _ExternalResolver(CompiledResolver):
+			def resolve(self, context):
+				return resolve_call()
+
+		ValueResolver.register_resolver(
+			"test_extension",
+			"external_call",
+			label="External Call",
+			output_type="Data",
+			config_schema={"type": "object"},
+			permission_policy="no_data_access",
+			validate_config=lambda config, path, scopes, depth, resolver_depth, consumer: None,
+			factory=lambda config, metadata: _ExternalResolver(),
+			supported_consumers={"assignment"},
+		)
+		try:
+			compiled = ValueResolver.compile_flex_value(
+				{
+					"mode": "resolver",
+					"family": resolver_key[0],
+					"operation": resolver_key[1],
+					"config": {},
+				},
+				consumer="assignment",
+			)
+			result = compiled.resolve({"_dry_run": True})
+		finally:
+			ValueResolver.REGISTRY.pop(resolver_key, None)
+			from flexirule.ruleflow.core.flexvalue_contract import invalidate_resolver_registry_fingerprint
+
+			invalidate_resolver_registry_fingerprint()
+
+		resolve_call.assert_not_called()
+		self.assertIsNone(result)
