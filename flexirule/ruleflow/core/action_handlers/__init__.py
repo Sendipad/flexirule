@@ -186,7 +186,11 @@ class ActionHandler(ABC):
 		# Require the opt-in on the concrete class; subclasses must be reviewed independently.
 		behavior = type(self).__dict__.get("dry_run_behavior", "simulate")
 		if behavior == "execute":
-			return self.execute(action, context, engine)
+			# The marker follows the execution context into every value resolver.
+			# Copy rather than mutate caller-owned context shared with the engine.
+			dry_run_context = dict(context or {})
+			dry_run_context["_dry_run"] = True
+			return self.execute(action, dry_run_context, engine)
 		if behavior != "simulate":
 			raise RuntimeError(
 				f"Unsupported dry_run_behavior {behavior!r} on {type(self).__name__}; refusing execution"
@@ -303,6 +307,10 @@ class ActionHandler(ABC):
 				elif resolver_type == "fetch_global_setting":
 					return frappe.db.get_single_value(kwargs.get("doctype"), kwargs.get("fieldname"))
 				elif resolver_type == "custom":
+					# Custom Jinja callbacks are arbitrary application code. They
+					# are never part of the reviewed built-in dry-run allowlist.
+					if context and context.get("_dry_run"):
+						return None
 					method_path = kwargs.get("method")
 					if method_path:
 						fn = frappe.get_attr(method_path)
