@@ -214,16 +214,16 @@ class RuleCoordinator:
 		"""Build a versioned immutable event envelope and deterministic execution identity."""
 		doc_doctype = getattr(doc, "doctype", None) or (doc.get("doctype") if isinstance(doc, dict) else None)
 		doc_name = getattr(doc, "name", None) or (doc.get("name") if isinstance(doc, dict) else None)
-		event_name = event_name or getattr(rule_doc, "trigger_event", None)
+		resolved_event_name = event_name or getattr(rule_doc, "trigger_event", None)
 
-		if not doc_doctype or not doc_name or not event_name:
+		if not doc_doctype or not doc_name or not resolved_event_name:
 			raise frappe.ValidationError(
 				_("Async document-event execution requires a saved document and a named event.")
 			)
 
 		payload = {
 			"schema_version": RuleCoordinator.ASYNC_EVENT_PAYLOAD_VERSION,
-			"event_name": str(event_name),
+			"event_name": str(resolved_event_name),
 			"rule": {
 				"name": str(getattr(rule_doc, "name", "")),
 				"version": int(getattr(rule_doc, "version", None) or 1),
