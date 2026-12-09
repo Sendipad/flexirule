@@ -471,9 +471,7 @@ def _test_rule_for_doc(
 
 		dry = bool(frappe.parse_json(dry_run))
 		skip_enqueue = bool(frappe.parse_json(skip_log_enqueue))
-		persist_dry_run_log = bool(
-			save_log is not None and frappe.parse_json(save_log)
-		)
+		persist_dry_run_log = bool(save_log is not None and frappe.parse_json(save_log))
 		if persist_dry_run_log:
 			# This opt-in persists only the execution log; it never enables action side effects.
 			skip_enqueue = False
