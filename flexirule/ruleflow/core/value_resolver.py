@@ -127,7 +127,9 @@ class DryRunPolicyResolver(CompiledResolver):
 def _compile_registered_resolver(entry: dict[str, Any], config: dict, metadata: Any):
 	"""Compile a registered resolver and bind its explicit dry-run safety policy."""
 	resolver = entry["factory"](config, metadata)
-	return DryRunPolicyResolver(resolver, dry_run_safe=bool(entry.get("dry_run_safe", False)))
+	if entry.get("dry_run_safe") is True:
+		return resolver
+	return DryRunPolicyResolver(resolver, dry_run_safe=False)
 
 
 class NoneResolver(CompiledResolver):
