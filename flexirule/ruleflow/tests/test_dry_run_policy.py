@@ -96,9 +96,11 @@ class TestDryRunActionHandler(FrappeTestCase):
 		handler = AssignmentHandler()
 		template_context = handler._build_template_context({"_dry_run": True})
 
-		with patch("frappe.get_attr") as get_attr:
-			with self.assertRaisesRegex(ConditionEvaluationError, "not approved for dry-run"):
-				template_context["resolve"]("custom", method="my_app.api.send_external")
+		with (
+			patch("frappe.get_attr") as get_attr,
+			self.assertRaisesRegex(ConditionEvaluationError, "not approved for dry-run"),
+		):
+			template_context["resolve"]("custom", method="my_app.api.send_external")
 
 		get_attr.assert_not_called()
 
@@ -110,6 +112,9 @@ class TestDryRunActionHandler(FrappeTestCase):
 			def resolve(self, context):
 				return resolve_call()
 
+		def _validate_config(*args):
+			return None
+
 		ValueResolver.register_resolver(
 			"test_extension",
 			"external_call",
@@ -117,7 +122,7 @@ class TestDryRunActionHandler(FrappeTestCase):
 			output_type="Data",
 			config_schema={"type": "object"},
 			permission_policy="no_data_access",
-			validate_config=lambda config, path, scopes, depth, resolver_depth, consumer: None,
+			validate_config=_validate_config,
 			factory=lambda config, metadata: _ExternalResolver(),
 			supported_consumers={"assignment"},
 		)
