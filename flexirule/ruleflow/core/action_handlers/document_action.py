@@ -394,12 +394,14 @@ class DocumentActionHandler(ActionHandler):
 		doc_data.update(static_values)
 
 		if is_async:
-			# Enqueue document creation
+			# This action runs inside the rule's transaction. Defer queue insertion so a
+			# later validation error or rollback cannot create a document from uncommitted data.
 			frappe.enqueue(
 				"flexirule.ruleflow.core.action_handlers.document_action._async_create_doc",
 				queue="default",
 				doc_data=doc_data,
 				ignore_permissions=ignore_permissions,
+				enqueue_after_commit=True,
 			)
 			return {"enqueued": True, "doctype": reference_doctype}
 
