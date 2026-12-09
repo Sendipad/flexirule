@@ -17,6 +17,7 @@ class SwitchHandler(ActionHandler):
 	"""Handler for Switch action type."""
 
 	action_type = "Switch"
+	dry_run_behavior = "execute"
 
 	@classmethod
 	def get_action_contract(cls):

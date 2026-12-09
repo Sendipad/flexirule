@@ -150,6 +150,13 @@ def _normalize_capabilities(
 	):
 		if key in capabilities:
 			normalized[key] = capabilities[key]
+
+	dry_run_behavior = capabilities.get("dry_run_behavior", "simulate")
+	if dry_run_behavior not in {"simulate", "execute"}:
+		raise frappe.ValidationError(
+			_("Process contract dry_run_behavior must be 'simulate' or 'execute'")
+		)
+	normalized["dry_run_behavior"] = dry_run_behavior
 	return normalized
 
 

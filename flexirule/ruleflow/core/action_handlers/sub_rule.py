@@ -94,6 +94,7 @@ class SubRuleHandler(ActionHandler):
 	"""Handler for Sub-Rule action type."""
 
 	action_type = "Sub-Rule"
+	dry_run_behavior = "execute"
 
 	@classmethod
 	def get_action_contract(cls):

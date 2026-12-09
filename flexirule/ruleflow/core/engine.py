@@ -660,12 +660,19 @@ class RuleEngine:
 					next_id = current.next_step_if_true
 				else:
 					# Execute handler - returns (result, next_id)
-					result, next_id = handler.execute(current, context, self)
+					if context.get("dry_run"):
+						result, next_id = handler.execute_dry_run(current, context, self)
+					else:
+						result, next_id = handler.execute(current, context, self)
 
 				# Store result in path trace
 				try:
 					self.path_trace[-1]["result"] = result
 					self.path_trace[-1]["status"] = "success"
+					if isinstance(result, dict) and (
+						result.get("simulated") or (result.get("metrics") or {}).get("simulated")
+					):
+						self.path_trace[-1]["simulated"] = True
 				except Exception:
 					pass
 
@@ -1435,7 +1442,11 @@ class RuleEngine:
 			skip_log_enqueue = bool(
 				(self.context or {}).get("skip_log_enqueue") or (active_context or {}).get("skip_log_enqueue")
 			)
-			if self.context.get("dry_run") or skip_log_enqueue:
+			persist_dry_run_log = bool(
+				(active_context or {}).get("persist_dry_run_log")
+				or (self.context or {}).get("persist_dry_run_log")
+			)
+			if (self.context.get("dry_run") and not persist_dry_run_log) or skip_log_enqueue:
 				return False
 			else:
 				frappe.enqueue(
@@ -1469,6 +1480,7 @@ class RuleEngine:
 		return {
 			"execution_id": self.execution_id,
 			"status": status,
+			"dry_run": bool(active_context.get("dry_run")),
 			"duration": duration,
 			"path_trace": list(self.path_trace or []),
 			"vars": vars_snapshot,

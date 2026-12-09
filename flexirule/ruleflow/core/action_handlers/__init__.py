@@ -37,6 +37,7 @@ class ActionHandler(ABC):
 	"""
 
 	action_type: str | None = None  # Must be set by subclass
+	dry_run_behavior: str = "simulate"
 
 	@classmethod
 	def get_action_contract(cls):
@@ -174,6 +175,47 @@ class ActionHandler(ABC):
 		    - next_action_id: ID of the next action to execute, or None to stop
 		"""
 		pass
+
+	def execute_dry_run(self, action, context: dict, engine: "RuleEngine") -> tuple[Any, str | None]:
+		"""
+		Execute only handlers that explicitly declare a side-effect-free dry-run path.
+
+		The default is simulation: third-party handlers and newly registered action
+		types must opt in with dry_run_behavior = "execute" after a safety review.
+		"""
+		behavior = getattr(type(self), "dry_run_behavior", "simulate")
+		if behavior == "execute":
+			return self.execute(action, context, engine)
+		if behavior != "simulate":
+			raise RuntimeError(
+				f"Unsupported dry_run_behavior {behavior!r} on {type(self).__name__}; refusing execution"
+			)
+
+		details = {}
+		for fieldname in (
+			"operation",
+			"reference_doctype",
+			"reference_docname",
+			"process_name",
+			"rule",
+			"is_async",
+		):
+			value = getattr(action, fieldname, None)
+			if value is not None:
+				details[fieldname] = value
+
+		return (
+			{
+				"dry_run": True,
+				"simulated": True,
+				"side_effects_suppressed": True,
+				"action_type": self.action_type or getattr(action, "action_type", None),
+				"operation": getattr(action, "operation", None),
+				"details": details,
+				"message": "Dry-run simulation; the action handler was not executed.",
+			},
+			getattr(action, "next_step_if_true", None),
+		)
 
 	def validate(self, action, context: dict) -> list:
 		"""

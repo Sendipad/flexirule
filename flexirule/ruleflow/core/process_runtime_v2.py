@@ -241,7 +241,57 @@ class ProcessOperationExecutor:
 	def execute(self, action, context: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
 		invocation, process_doc = self.build_invocation(action, context, config)
 		self.validate_invocation(invocation, action)
+
+		if invocation.context.dry_run and not self._can_execute_during_dry_run(invocation, action):
+			return self._build_dry_run_result(invocation)
+
 		raw_result = OperationAdapterRegistry.execute(invocation.adapter_key, invocation, process_doc)
 		result = self.normalize_result(raw_result)
 		self.validate_result(invocation, result)
-		return result.as_dict()
+		payload = result.as_dict()
+		if invocation.context.dry_run:
+			payload.update(
+				{
+					"dry_run": True,
+					"simulated": True,
+					"side_effects_suppressed": True,
+				}
+			)
+			payload.setdefault("metrics", {}).update(
+				{"dry_run": True, "dry_run_executed": True, "simulated": True}
+			)
+		return payload
+
+	def _can_execute_during_dry_run(self, invocation: OperationInvocation, action) -> bool:
+		"""Allow only explicitly approved, pure, synchronous Process operations."""
+		capabilities = invocation.capabilities or {}
+		return bool(
+			capabilities.get("dry_run_behavior") == "execute"
+			and not capabilities.get("has_side_effect")
+			and str(capabilities.get("writes_to") or "None") in {"None", "Context"}
+			and not capabilities.get("transactional")
+			and not invocation.context.is_async
+			and not bool(getattr(action, "is_async", 0))
+		)
+
+	def _build_dry_run_result(self, invocation: OperationInvocation) -> dict[str, Any]:
+		"""Return a traceable simulated result without invoking Process Python code."""
+		reason = _(
+			"Process operation was not executed: it is not explicitly approved as a pure, "
+			"synchronous dry-run operation."
+		)
+		return {
+			"status": "skipped",
+			"dry_run": True,
+			"simulated": True,
+			"side_effects_suppressed": True,
+			"data": {"simulated": True, "operation_key": invocation.operation_key},
+			"mutations": [],
+			"errors": [],
+			"warnings": [reason],
+			"metrics": {
+				"dry_run": True,
+				"simulated": True,
+				"side_effects_suppressed": True,
+			},
+		}

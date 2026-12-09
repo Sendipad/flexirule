@@ -24,6 +24,7 @@ class StopHandler(ActionHandler):
 	"""Handler for Stop action type - terminates rule execution."""
 
 	action_type = "Stop"
+	dry_run_behavior = "execute"
 
 	@classmethod
 	def get_action_contract(cls):
@@ -581,6 +582,7 @@ class EntryActionHandler(ActionHandler):
 	"""Handler for Entry Action type - marks the start node."""
 
 	action_type = "Entry Action"
+	dry_run_behavior = "execute"
 
 	@classmethod
 	def get_action_contract(cls):

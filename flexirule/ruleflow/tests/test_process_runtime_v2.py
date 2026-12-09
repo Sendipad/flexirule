@@ -80,6 +80,60 @@ class TestProcessRuntimeV2(FrappeTestCase):
 		with self.assertRaises(MethodExecutionError):
 			executor.validate_result(invocation, result)
 
+	def test_dry_run_skips_process_without_explicit_safe_policy(self):
+		executor = ProcessOperationExecutor()
+		invocation = self._invocation()
+		invocation.context.dry_run = True
+
+		with (
+			patch.object(executor, "build_invocation", return_value=(invocation, object())),
+			patch.object(executor, "validate_invocation"),
+			patch.object(OperationAdapterRegistry, "execute") as adapter_execute,
+		):
+			result = executor.execute(_Action(is_async=0), {}, {"field": "amount"})
+
+		adapter_execute.assert_not_called()
+		self.assertEqual(result["status"], "skipped")
+		self.assertTrue(result["simulated"])
+		self.assertTrue(result["side_effects_suppressed"])
+		self.assertTrue(result["metrics"]["dry_run"])
+
+	def test_dry_run_executes_only_explicitly_approved_pure_process(self):
+		executor = ProcessOperationExecutor()
+		invocation = self._invocation()
+		invocation.context.dry_run = True
+		invocation.capabilities["dry_run_behavior"] = "execute"
+
+		with (
+			patch.object(executor, "build_invocation", return_value=(invocation, object())),
+			patch.object(executor, "validate_invocation"),
+			patch.object(OperationAdapterRegistry, "execute", return_value={"ok": True}) as adapter_execute,
+		):
+			result = executor.execute(_Action(is_async=0), {}, {"field": "amount"})
+
+		adapter_execute.assert_called_once()
+		self.assertEqual(result["data"], {"ok": True})
+		self.assertTrue(result["dry_run"])
+		self.assertTrue(result["simulated"])
+
+	def test_dry_run_blocks_process_even_when_marked_safe_if_it_declares_side_effects(self):
+		executor = ProcessOperationExecutor()
+		invocation = self._invocation()
+		invocation.context.dry_run = True
+		invocation.capabilities["dry_run_behavior"] = "execute"
+		invocation.capabilities["has_side_effect"] = True
+
+		with (
+			patch.object(executor, "build_invocation", return_value=(invocation, object())),
+			patch.object(executor, "validate_invocation"),
+			patch.object(OperationAdapterRegistry, "execute") as adapter_execute,
+		):
+			result = executor.execute(_Action(is_async=0), {}, {"field": "amount"})
+
+		adapter_execute.assert_not_called()
+		self.assertTrue(result["simulated"])
+		self.assertTrue(result["side_effects_suppressed"])
+
 	def test_execute_returns_standardized_result(self):
 		executor = ProcessOperationExecutor()
 		invocation = self._invocation()
