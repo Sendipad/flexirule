@@ -260,7 +260,7 @@ class RuleCoordinator:
 			setattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, pending)
 
 			def clear_pending():
-				setattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, set())
+				setattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, None)
 
 			frappe.db.after_commit.add(clear_pending)
 			frappe.db.after_rollback.add(clear_pending)
