@@ -414,7 +414,6 @@ class TestRuleCoordinator(FrappeTestCase):
 		# This should execute rules in debug mode
 		RuleCoordinator.execute_rules(doc, "Validate")
 
-
 	def test_async_event_dispatch_is_commit_aware_and_deduplicated_for_lifecycle_events(self):
 		"""Before/after lifecycle jobs carry snapshots and are scheduled once after commit."""
 		for event_name in ("Before Save", "After Save"):
@@ -474,9 +473,7 @@ class TestRuleCoordinator(FrappeTestCase):
 				"description": "Previous event state",
 			}
 		)
-		event_payload = RuleCoordinator._build_async_event_payload(
-			doc, rule, old_doc, "On Change"
-		)
+		event_payload = RuleCoordinator._build_async_event_payload(doc, rule, old_doc, "On Change")
 
 		# Simulate a subsequent transaction updating the record before RQ starts this job.
 		frappe.db.set_value("ToDo", doc.name, "description", "Later database state")
@@ -513,10 +510,14 @@ class TestRuleCoordinator(FrappeTestCase):
 			mock.patch("flexirule.ruleflow.core.coordinator.frappe.enqueue") as enqueue,
 		):
 			self.assertTrue(
-				RuleCoordinator._enqueue_after_commit_once(job_id, "flexirule.test.async_job", queue="default")
+				RuleCoordinator._enqueue_after_commit_once(
+					job_id, "flexirule.test.async_job", queue="default"
+				)
 			)
 			self.assertFalse(
-				RuleCoordinator._enqueue_after_commit_once(job_id, "flexirule.test.async_job", queue="default")
+				RuleCoordinator._enqueue_after_commit_once(
+					job_id, "flexirule.test.async_job", queue="default"
+				)
 			)
 			after_rollback.add.assert_called_once()
 			after_commit.add.assert_called_once()
@@ -524,7 +525,9 @@ class TestRuleCoordinator(FrappeTestCase):
 			# Frappe invokes this registered cleanup when the database transaction rolls back.
 			after_rollback.add.call_args.args[0]()
 			self.assertTrue(
-				RuleCoordinator._enqueue_after_commit_once(job_id, "flexirule.test.async_job", queue="default")
+				RuleCoordinator._enqueue_after_commit_once(
+					job_id, "flexirule.test.async_job", queue="default"
+				)
 			)
 			self.assertEqual(after_rollback.add.call_count, 2)
 
@@ -532,7 +535,6 @@ class TestRuleCoordinator(FrappeTestCase):
 		self.assertTrue(enqueue.call_args.kwargs["enqueue_after_commit"])
 		self.assertTrue(enqueue.call_args.kwargs["deduplicate"])
 		after_rollback.add.call_args.args[0]()
-
 
 	def test_async_worker_rejects_rule_changed_after_event_dispatch(self):
 		"""An event must not execute against a different rule definition."""
@@ -558,12 +560,11 @@ class TestRuleCoordinator(FrappeTestCase):
 				RuleCoordinator.run_rule_background(
 					rule_name=rule.name,
 					doc_doctype=doc.doctype,
-				doc_name=doc.name,
-				event_payload=event_payload,
+					doc_name=doc.name,
+					event_payload=event_payload,
 				)
 
 		engine_class.assert_not_called()
-
 
 	def test_async_worker_preserves_pre_rename_document_identity(self):
 		"""Rename events may legitimately carry different current and previous names."""
@@ -586,9 +587,7 @@ class TestRuleCoordinator(FrappeTestCase):
 				"description": "Original name",
 			}
 		)
-		event_payload = RuleCoordinator._build_async_event_payload(
-			doc, rule, old_doc, "After Rename"
-		)
+		event_payload = RuleCoordinator._build_async_event_payload(doc, rule, old_doc, "After Rename")
 
 		with mock.patch("flexirule.ruleflow.core.engine.RuleEngine") as engine_class:
 			engine = engine_class.return_value
