@@ -266,7 +266,8 @@ class ProcessOperationExecutor:
 		"""Allow only explicitly approved, pure, synchronous Process operations."""
 		capabilities = invocation.capabilities or {}
 		return bool(
-			capabilities.get("dry_run_behavior") == "execute"
+			capabilities.get("_dry_run_capabilities_complete")
+			and capabilities.get("dry_run_behavior") == "execute"
 			and not capabilities.get("has_side_effect")
 			and str(capabilities.get("writes_to") or "None") in {"None", "Context"}
 			and not capabilities.get("transactional")
