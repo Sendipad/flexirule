@@ -6,7 +6,11 @@ from unittest.mock import patch
 from frappe.tests.utils import FrappeTestCase
 
 from flexirule.ruleflow.core.exceptions import MethodExecutionError
-from flexirule.ruleflow.core.process_contract_v2 import ExecutionContext, OperationInvocation
+from flexirule.ruleflow.core.process_contract_v2 import (
+	ExecutionContext,
+	OperationInvocation,
+	_normalize_capabilities,
+)
 from flexirule.ruleflow.core.process_runtime_v2 import (
 	OperationAdapterRegistry,
 	ProcessOperationExecutor,
@@ -46,6 +50,7 @@ class TestProcessRuntimeV2(FrappeTestCase):
 				"transactional": False,
 				"can_stop_save": False,
 				"has_side_effect": False,
+				"_dry_run_capabilities_complete": True,
 			},
 			policy={"allowed_mutations": ["Set Context Variable"]},
 			context=ExecutionContext(
@@ -162,3 +167,28 @@ class TestProcessRuntimeV2(FrappeTestCase):
 		self.assertEqual(result["status"], "success")
 		self.assertEqual(result["data"], {"ok": True})
 		self.assertEqual(result["mutations"][0]["target"], "result_var")
+
+	def test_process_dry_run_opt_in_requires_explicit_safety_capabilities(self):
+		capabilities = _normalize_capabilities(
+			{"writes_to": "None", "has_side_effect": 0, "transactional": 0},
+			{"dry_run_behavior": "execute"},
+		)
+		self.assertFalse(capabilities["_dry_run_capabilities_complete"])
+
+		executor = ProcessOperationExecutor()
+		invocation = self._invocation()
+		invocation.context.dry_run = True
+		invocation.capabilities.update(capabilities)
+		invocation.capabilities["dry_run_behavior"] = "execute"
+
+		with (
+			patch.object(executor, "build_invocation", return_value=(invocation, object())),
+			patch.object(executor, "validate_invocation"),
+			patch.object(OperationAdapterRegistry, "execute") as adapter_execute,
+		):
+			result = executor.execute(_Action(is_async=0), {}, {"field": "amount"})
+
+		adapter_execute.assert_not_called()
+		self.assertEqual(result["status"], "skipped")
+		self.assertTrue(result["simulated"])
+		self.assertTrue(result["side_effects_suppressed"])
