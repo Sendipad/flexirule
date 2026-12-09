@@ -42,7 +42,7 @@ class TestRuleCoordinator(FrappeTestCase):
 			)
 			for l in logs:
 				frappe.delete_doc("Rule Execution Log", l, force=True, ignore_permissions=True)
-		setattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, set())
+		setattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, None)
 		RuleCoordinator.clear_cache()
 		super().tearDown()
 
