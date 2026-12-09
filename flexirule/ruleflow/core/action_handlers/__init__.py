@@ -310,7 +310,13 @@ class ActionHandler(ABC):
 					# Custom Jinja callbacks are arbitrary application code. They
 					# are never part of the reviewed built-in dry-run allowlist.
 					if context and context.get("_dry_run"):
-						return None
+						from flexirule.ruleflow.core.condition_errors import ConditionEvaluationError
+
+						raise ConditionEvaluationError(
+							"custom_resolver_not_dry_run_safe",
+						"$",
+						"Custom Jinja callbacks are not approved for dry-run execution",
+						)
 					method_path = kwargs.get("method")
 					if method_path:
 						fn = frappe.get_attr(method_path)
