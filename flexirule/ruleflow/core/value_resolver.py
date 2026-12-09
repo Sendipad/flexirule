@@ -1170,6 +1170,7 @@ class ValueResolver:
 		supported_consumers: set[str] | None = None,
 		condition_operand_allowed: bool = False,
 		required_capability: str = "condition_operand",
+		dry_run_safe: bool = False,
 	):
 		"""Register a reviewed resolver operation."""
 		if (
@@ -1187,6 +1188,7 @@ class ValueResolver:
 			or not isinstance(condition_operand_allowed, bool)
 			or not isinstance(required_capability, str)
 			or not required_capability
+			or not isinstance(dry_run_safe, bool)
 		):
 			raise ValueError("Invalid resolver registration")
 		try:
@@ -1230,7 +1232,7 @@ class ValueResolver:
 			"supported_consumers": normalized_consumers,
 			"validate_config": validate_config,
 			"factory": factory,
-			"dry_run_safe": False,
+			"dry_run_safe": dry_run_safe,
 			"resolve": lambda cfg, ctx: factory(cfg, None).resolve(ctx),
 		}
 		invalidate_resolver_registry_fingerprint()
