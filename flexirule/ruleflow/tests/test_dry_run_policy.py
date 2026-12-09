@@ -8,6 +8,7 @@ from frappe.tests.utils import FrappeTestCase
 
 from flexirule.ruleflow.core.action_handlers import ActionHandler
 from flexirule.ruleflow.core.action_handlers.assignment import AssignmentHandler
+from flexirule.ruleflow.core.condition_errors import ConditionEvaluationError
 from flexirule.ruleflow.core.value_resolver import CompiledResolver, ValueResolver
 from flexirule.ruleflow.core.action_handlers.document_action import DocumentActionHandler
 from flexirule.ruleflow.core.action_handlers.simple_actions import NotifyHandler
@@ -95,7 +96,7 @@ class TestDryRunActionHandler(FrappeTestCase):
 		template_context = handler._build_template_context({"_dry_run": True})
 
 		with patch("frappe.get_attr") as get_attr:
-			with self.assertRaisesRegex(Exception, "not approved for dry-run"):
+			with self.assertRaisesRegex(ConditionEvaluationError, "not approved for dry-run"):
 				template_context["resolve"]("custom", method="my_app.api.send_external")
 
 		get_attr.assert_not_called()
