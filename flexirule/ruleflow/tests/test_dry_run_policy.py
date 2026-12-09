@@ -95,10 +95,10 @@ class TestDryRunActionHandler(FrappeTestCase):
 		template_context = handler._build_template_context({"_dry_run": True})
 
 		with patch("frappe.get_attr") as get_attr:
-			result = template_context["resolve"]("custom", method="my_app.api.send_external")
+			with self.assertRaisesRegex(Exception, "not approved for dry-run"):
+				template_context["resolve"]("custom", method="my_app.api.send_external")
 
 		get_attr.assert_not_called()
-		self.assertIsNone(result)
 
 	def test_third_party_registered_resolver_is_blocked_during_dry_run(self):
 		resolver_key = ("test_extension", "external_call")
@@ -129,7 +129,8 @@ class TestDryRunActionHandler(FrappeTestCase):
 				},
 				consumer="assignment",
 			)
-			result = compiled.resolve({"_dry_run": True})
+			with self.assertRaisesRegex(Exception, "not approved for dry-run"):
+				compiled.resolve({"_dry_run": True})
 		finally:
 			ValueResolver.REGISTRY.pop(resolver_key, None)
 			from flexirule.ruleflow.core.flexvalue_contract import invalidate_resolver_registry_fingerprint
@@ -137,4 +138,3 @@ class TestDryRunActionHandler(FrappeTestCase):
 			invalidate_resolver_registry_fingerprint()
 
 		resolve_call.assert_not_called()
-		self.assertIsNone(result)
