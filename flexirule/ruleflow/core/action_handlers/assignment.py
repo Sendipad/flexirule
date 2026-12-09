@@ -22,6 +22,7 @@ class AssignmentHandler(ActionHandler):
 	"""Handler for Assignment action type - batch state mutation."""
 
 	action_type = "Assignment"
+	dry_run_behavior = "execute"
 
 	@classmethod
 	def get_action_contract(cls):

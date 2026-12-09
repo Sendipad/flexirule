@@ -8,6 +8,7 @@ Finds applicable rules and dispatches them to appropriate executors
 
 from __future__ import annotations
 
+import copy
 import re
 from contextlib import contextmanager
 from typing import Any, ClassVar, cast
@@ -15,6 +16,16 @@ from typing import Any, ClassVar, cast
 import frappe
 from frappe import _
 from frappe.utils import cint
+
+
+def _clone_dry_run_context(context: dict) -> dict:
+	"""Copy all mutable execution inputs so dry-run cannot mutate caller-owned state."""
+	try:
+		return copy.deepcopy(context)
+	except Exception as exc:
+		raise frappe.ValidationError(
+			_("Dry-run could not safely isolate the supplied execution context: {0}").format(exc)
+		) from exc
 
 
 class RuleCoordinator:
@@ -95,7 +106,7 @@ class RuleCoordinator:
 		Args:
 		    rule: Rule name or Rule document
 		    context: Execution context (doc, vars, etc.)
-		    dry_run: If True, wraps execution in a transaction that is rolled back.
+		    dry_run: If True, suppresses side effects, isolates inputs, and rolls back database writes.
 
 		Returns:
 		    Final execution context
@@ -104,6 +115,10 @@ class RuleCoordinator:
 			rule = frappe.get_doc("Rule", rule)
 
 		context = context or {}
+		dry_run = bool(dry_run or context.get("dry_run"))
+		if dry_run:
+			context = _clone_dry_run_context(context)
+		context["dry_run"] = dry_run
 		doc = context.get("doc")
 
 		if not doc:

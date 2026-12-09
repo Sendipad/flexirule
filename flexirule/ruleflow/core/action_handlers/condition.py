@@ -25,6 +25,7 @@ class ConditionHandler(ActionHandler):
 	"""Handler for Condition action type."""
 
 	action_type = "Condition"
+	dry_run_behavior = "execute"
 
 	@classmethod
 	def get_action_contract(cls):

@@ -22,6 +22,7 @@ class ProcessHandler(ActionHandler):
 	"""Handler for Process action type."""
 
 	action_type = "Process"
+	dry_run_behavior = "execute"
 	executor = ProcessOperationExecutor()
 
 	@classmethod

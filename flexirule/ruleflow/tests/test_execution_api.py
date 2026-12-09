@@ -91,12 +91,68 @@ class TestExecutionAPI(FrappeTestCase):
 		context = {"doc": todo}
 		RuleCoordinator.execute_rule(rule.name, context, dry_run=True)
 
-		# In-memory object might still be changed (since it's not deep-copied),
-		# but DB should NOT have the change.
+		# Dry-run uses an isolated copy and must not mutate the caller-owned object.
+		self.assertEqual(todo.description, "Original")
 
 		frappe.clear_cache(doctype="ToDo")
 		todo_from_db = frappe.get_doc("ToDo", todo_name)
 		self.assertEqual(todo_from_db.description, "Original")
+
+	def test_save_log_does_not_enable_notification_side_effects_in_dry_run(self):
+		from unittest.mock import patch
+
+		from flexirule.ruleflow.api import _test_rule_for_doc
+
+		rule = frappe.get_doc(
+			{
+				"doctype": "Rule",
+				"rule_name": "Test Dry Run Save Log",
+				"document_type": "ToDo",
+				"trigger_type": "DocType Event",
+				"trigger_event": "Validate",
+				"is_active": 1,
+				"actions": [
+					{
+						"action_id": "notify_email",
+						"action_type": "Notify",
+						"operation": "Email",
+						"value_template": "Dry-run notification",
+						"config": json.dumps(
+							{"subject": "Dry-run", "recipients": ["dry-run@example.invalid"]}
+						),
+						"action_label": "Email",
+						"is_enabled": 1,
+					},
+				],
+			}
+		).insert()
+		todo = frappe.get_doc({"doctype": "ToDo", "description": "Dry-run target"}).insert()
+
+		with (
+			patch("frappe.sendmail") as sendmail,
+			patch("frappe.publish_realtime") as publish_realtime,
+			patch("frappe.enqueue") as enqueue,
+		):
+			response = _test_rule_for_doc(
+				rule=rule,
+				doc=todo,
+				dry_run=True,
+				skip_log_enqueue=True,
+				save_log=True,
+				sim_user=None,
+				sim_role=None,
+			)
+
+		sendmail.assert_not_called()
+		publish_realtime.assert_not_called()
+		self.assertTrue(response["success"])
+		self.assertTrue(response["execution"]["dry_run"])
+		self.assertTrue(response["execution"]["log_enqueued"])
+		self.assertEqual(enqueue.call_count, 1)
+		self.assertEqual(
+			enqueue.call_args.args[0],
+			"flexirule.ruleflow.utils.logging.persist_execution_log",
+		)
 
 	def test_execute_rule_api_serialization(self):
 		"""Test flexirule.ruleflow.api.execute_rule for JSON serialization safety"""

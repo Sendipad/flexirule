@@ -65,6 +65,7 @@ class TestProcessContractV2(FrappeTestCase):
 		self.assertEqual(resolved["adapter_key"], "lookup")
 		self.assertEqual(resolved["config_schema"]["required"], ["field"])
 		self.assertEqual(resolved["result_schema"]["required"], ["ok"])
+		self.assertEqual(resolved["capabilities"]["dry_run_behavior"], "simulate")
 
 	def test_action_contract_dto_display_labels(self):
 		from flexirule.ruleflow.core.contracts import get_contract_dto
@@ -80,6 +81,19 @@ class TestProcessContractV2(FrappeTestCase):
 
 		self.assertIn("Document Action", action_contracts)
 		self.assertEqual(action_contracts["Document Action"].get("display_label"), "Document Action")
+
+	def test_rejects_invalid_dry_run_behavior(self):
+		op = self._op()
+		overrides = json.loads(op["action_overrides"])
+		overrides["contract_v2"]["capabilities"]["dry_run_behavior"] = "allow_all"
+		op["action_overrides"] = json.dumps(overrides)
+		with self.assertRaises(frappe.ValidationError):
+			resolve_process_operation_contract_v2(
+				"Validation",
+				"sample_operation",
+				op,
+				strict=True,
+			)
 
 	def test_rejects_unknown_adapter_key(self):
 		with self.assertRaises(frappe.ValidationError):

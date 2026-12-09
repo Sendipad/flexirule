@@ -383,11 +383,12 @@ def test_rule(
 				sim_role=sim_role,
 			)
 
-			frappe.publish_realtime(
-				event="flexirule_debug_progress",
-				message={"rule": rule_name, "docname": name, "result": res},
-				user=frappe.session.user,
-			)
+			if not bool(frappe.parse_json(dry_run)):
+				frappe.publish_realtime(
+					event="flexirule_debug_progress",
+					message={"rule": rule_name, "docname": name, "result": res},
+					user=frappe.session.user,
+				)
 
 			results.append(res)
 
@@ -470,9 +471,11 @@ def _test_rule_for_doc(
 
 		dry = bool(frappe.parse_json(dry_run))
 		skip_enqueue = bool(frappe.parse_json(skip_log_enqueue))
-
-		if save_log is not None and bool(frappe.parse_json(save_log)):
-			dry = False
+		persist_dry_run_log = bool(
+			save_log is not None and frappe.parse_json(save_log)
+		)
+		if persist_dry_run_log:
+			# This opt-in persists only the execution log; it never enables action side effects.
 			skip_enqueue = False
 
 		execution_context = {
@@ -480,6 +483,7 @@ def _test_rule_for_doc(
 			"test_mode": True,
 			"allow_inactive_rule_test": True,
 			"dry_run": dry,
+			"persist_dry_run_log": persist_dry_run_log,
 			"skip_log_enqueue": skip_enqueue,
 			"sim_user": sim_user,
 			"sim_role": sim_role,

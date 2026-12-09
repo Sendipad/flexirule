@@ -17,6 +17,7 @@ class LoopHandler(ActionHandler):
 	"""Handler for Loop action type."""
 
 	action_type = "Loop"
+	dry_run_behavior = "execute"
 
 	@classmethod
 	def get_action_contract(cls):
