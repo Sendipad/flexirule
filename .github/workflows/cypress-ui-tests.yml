@@ -200,10 +200,17 @@ jobs:
 
           case "$CYPRESS_SHARD" in
             fetch-records)
-              specs="cypress/integration/fetch_records_regressions.cy.js,cypress/integration/return_variable_contract.js"
+              specs=(
+                "cypress/integration/fetch_records_regressions.cy.js"
+                "cypress/integration/return_variable_contract.js"
+              )
               ;;
             builder)
-              specs="cypress/integration/flexirule_builder_regressions.cy.js,cypress/integration/flexirule_smoke.cy.js,cypress/integration/workspace_and_list.js"
+              specs=(
+                "cypress/integration/flexirule_builder_regressions.cy.js"
+                "cypress/integration/flexirule_smoke.cy.js"
+                "cypress/integration/workspace_and_list.js"
+              )
               ;;
             *)
               echo "Unknown Cypress shard: $CYPRESS_SHARD" >&2
@@ -211,12 +218,18 @@ jobs:
               ;;
           esac
 
-          # Each matrix job provisions its own Frappe site and browser display,
-          # so shards run concurrently without sharing database state.
-          xvfb-run -a ./node_modules/.bin/cypress run \
-            --browser chrome \
-            --spec "$specs" \
-            --config "screenshotsFolder=$artifacts/screenshots,videosFolder=$artifacts/videos,trashAssetsBeforeRuns=false"
+          # Run each spec in a fresh Cypress process. The Frappe browser tests
+          # pass individually, but Cypress 13's cross-spec transition crashes
+          # in this CI Chrome environment ("* is not a valid URL") after the
+          # first spec. Separate invocations preserve every test while
+          # isolating Cypress's runner/browser lifecycle between spec files.
+          for spec in "${specs[@]}"; do
+            echo "Running Cypress spec in an isolated process: $spec"
+            xvfb-run -a ./node_modules/.bin/cypress run \
+              --browser chrome \
+              --spec "$spec" \
+              --config "screenshotsFolder=$artifacts/screenshots,videosFolder=$artifacts/videos,trashAssetsBeforeRuns=false"
+          done
 
       - name: Stop Frappe web server
         if: always()
