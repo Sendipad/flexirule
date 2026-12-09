@@ -15,6 +15,14 @@ default. The built-in pure control-flow and in-memory assignment handlers opt in
 Notification, Document Action, Wait, Query Records (which includes arbitrary Query Report
 execution), and unknown plug-in handlers remain simulated.
 
+Assignment value resolution follows an independent policy boundary. Built-in FlexValue
+resolvers are explicitly allowlisted as side-effect-free. Third-party registered resolvers
+are blocked during dry-run unless their registration is explicitly marked as reviewed and
+safe; the default for extensions is unsafe. Legacy Jinja `resolve("custom", ...)` callbacks
+are rejected during dry-run because they can invoke arbitrary application methods. An
+unreviewed resolver raises a controlled evaluation error instead of silently supplying a
+possibly misleading value.
+
 The simulated result is included in the action trace with `simulated: true` and
 `side_effects_suppressed: true`. A simulated action follows its configured true/next
 edge so the remaining graph can be inspected.
@@ -22,9 +30,11 @@ edge so the remaining graph can be inspected.
 ## Process operations
 
 Process operations default to `contract_v2.capabilities.dry_run_behavior = "simulate"`.
-Only set it to `"execute"` for reviewed operations that are synchronous, declare
-`has_side_effect = false`, declare `writes_to` as `"None"` or `"Context"`, and
-declare `transactional = false`. The runtime re-checks all of those requirements and
+Only set it to `"execute"` for reviewed operations that are synchronous and explicitly
+declare all three safety capabilities inside `action_overrides.contract_v2.capabilities`:
+`has_side_effect = false`, `writes_to` as `"None"` or `"Context"`, and
+`transactional = false`. Missing declarations are not inferred from Process Operation
+DocField defaults and cause the operation to be simulated. The runtime re-checks all of those requirements and
 still refuses async execution in dry-run. The built-in Validation Process opts in because
 its operations only inspect input documents/read-only data and produce validation results
 or context variables.
