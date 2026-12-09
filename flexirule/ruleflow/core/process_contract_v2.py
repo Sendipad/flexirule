@@ -136,8 +136,13 @@ def _normalize_capabilities(
 	# for every capability that proves the operation is pure. Do not infer safety
 	# from DocField defaults or legacy Process Operation metadata.
 	normalized = {
-		"_dry_run_capabilities_complete": all(
-			key in capabilities for key in ("writes_to", "has_side_effect", "transactional")
+		"_dry_run_capabilities_complete": (
+			isinstance(capabilities.get("writes_to"), str)
+			and capabilities.get("writes_to") in {"None", "Context", "Document", "Database"}
+			and isinstance(capabilities.get("has_side_effect"), bool | int)
+			and capabilities.get("has_side_effect") in (0, 1)
+			and isinstance(capabilities.get("transactional"), bool | int)
+			and capabilities.get("transactional") in (0, 1)
 		),
 		"requires_doc": bool(process_operation.get("requires_doc")),
 		"writes_to": process_operation.get("writes_to") or "None",
