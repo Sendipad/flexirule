@@ -314,8 +314,8 @@ class ActionHandler(ABC):
 
 						raise ConditionEvaluationError(
 							"custom_resolver_not_dry_run_safe",
-						"$",
-						"Custom Jinja callbacks are not approved for dry-run execution",
+							"$",
+							"Custom Jinja callbacks are not approved for dry-run execution",
 						)
 					method_path = kwargs.get("method")
 					if method_path:
