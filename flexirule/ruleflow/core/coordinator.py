@@ -24,7 +24,7 @@ def _clone_dry_run_context(context: dict) -> dict:
 		return copy.deepcopy(context)
 	except Exception as exc:
 		raise frappe.ValidationError(
-			_("Dry-run could not safely isolate the supplied execution context: {0}").format(exc)
+			_("Dry-run could not safely isolate the supplied execution context: {0}").format(str(exc))
 		) from exc
 
 
