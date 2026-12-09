@@ -183,7 +183,8 @@ class ActionHandler(ABC):
 		The default is simulation: third-party handlers and newly registered action
 		types must opt in with dry_run_behavior = "execute" after a safety review.
 		"""
-		behavior = getattr(type(self), "dry_run_behavior", "simulate")
+		# Require the opt-in on the concrete class; subclasses must be reviewed independently.
+		behavior = type(self).__dict__.get("dry_run_behavior", "simulate")
 		if behavior == "execute":
 			return self.execute(action, context, engine)
 		if behavior != "simulate":

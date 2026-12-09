@@ -26,6 +26,11 @@ class _ReviewedPureHandler(ActionHandler):
 		return {"evaluated": True}, getattr(action, "next_step_if_true", None)
 
 
+class _InheritedOptInHandler(_ReviewedPureHandler):
+	def execute(self, action, context, engine):
+		return {"unexpected": True}, getattr(action, "next_step_if_true", None)
+
+
 class TestDryRunActionHandler(FrappeTestCase):
 	def setUp(self):
 		super().setUp()
@@ -59,6 +64,17 @@ class TestDryRunActionHandler(FrappeTestCase):
 			self.assertEqual(next_id, "next")
 			self.assertTrue(result["simulated"])
 			self.assertTrue(result["side_effects_suppressed"])
+
+	def test_plugin_subclass_must_redeclare_dry_run_opt_in(self):
+		handler = _InheritedOptInHandler()
+		handler.execute = Mock(side_effect=AssertionError("inherited opt-in must not bypass policy"))
+
+		result, next_id = handler.execute_dry_run(self.action, {}, Mock())
+
+		handler.execute.assert_not_called()
+		self.assertEqual(next_id, "next")
+		self.assertTrue(result["simulated"])
+		self.assertTrue(result["side_effects_suppressed"])
 
 	def test_reviewed_pure_handler_can_execute_in_dry_run(self):
 		handler = _ReviewedPureHandler()
