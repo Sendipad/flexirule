@@ -414,10 +414,26 @@ class TestRuleCoordinator(FrappeTestCase):
 		# This should execute rules in debug mode
 		RuleCoordinator.execute_rules(doc, "Validate")
 
+	def create_async_test_rule(self, name, event):
+		"""Create an async-test rule without actions that mutate a saved document."""
+		return self.create_test_rule(
+			name,
+			event=event,
+			actions=[
+				{
+					"action_id": "ACT-STOP",
+					"action_type": "Stop",
+					"action_label": "Stop",
+					"is_enabled": 1,
+					"operation": "Success",
+				}
+			],
+		)
+
 	def test_async_event_dispatch_is_commit_aware_and_deduplicated_for_lifecycle_events(self):
 		"""Before/after lifecycle jobs carry snapshots and are scheduled once after commit."""
 		for event_name in ("Before Save", "After Save"):
-			rule = self.create_test_rule(f"Async Event {event_name}", event=event_name)
+			rule = self.create_async_test_rule(f"Async Event {event_name}", event_name)
 			rule.execution_mode = "Asynchronous"
 			rule.flags.ignore_validate = True
 			rule.save(ignore_permissions=True)
@@ -459,7 +475,7 @@ class TestRuleCoordinator(FrappeTestCase):
 
 	def test_async_worker_uses_captured_snapshot_after_a_later_document_update(self):
 		"""The worker must not reload a newer DB state or lose the original old_doc."""
-		rule = self.create_test_rule("Async Snapshot Race", event="On Change")
+		rule = self.create_async_test_rule("Async Snapshot Race", "On Change")
 		rule.execution_mode = "Asynchronous"
 		rule.flags.ignore_validate = True
 		rule.save(ignore_permissions=True)
@@ -538,7 +554,7 @@ class TestRuleCoordinator(FrappeTestCase):
 
 	def test_async_worker_rejects_rule_changed_after_event_dispatch(self):
 		"""An event must not execute against a different rule definition."""
-		rule = self.create_test_rule("Async Stale Rule", event="On Change")
+		rule = self.create_async_test_rule("Async Stale Rule", "On Change")
 		rule.execution_mode = "Asynchronous"
 		rule.flags.ignore_validate = True
 		rule.save(ignore_permissions=True)
@@ -568,7 +584,7 @@ class TestRuleCoordinator(FrappeTestCase):
 
 	def test_async_worker_preserves_pre_rename_document_identity(self):
 		"""Rename events may legitimately carry different current and previous names."""
-		rule = self.create_test_rule("Async Rename Snapshot", event="After Rename")
+		rule = self.create_async_test_rule("Async Rename Snapshot", "After Rename")
 		rule.execution_mode = "Asynchronous"
 		rule.flags.ignore_validate = True
 		rule.save(ignore_permissions=True)
