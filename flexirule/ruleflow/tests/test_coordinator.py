@@ -411,3 +411,120 @@ class TestRuleCoordinator(FrappeTestCase):
 		doc = frappe.get_doc({"doctype": "ToDo", "description": "Test"})
 		# This should execute rules in debug mode
 		RuleCoordinator.execute_rules(doc, "Validate")
+
+
+	def test_async_event_dispatch_is_commit_aware_and_deduplicated_for_lifecycle_events(self):
+		"""Before/after lifecycle jobs carry snapshots and are scheduled once after commit."""
+		for event_name in ("Before Save", "After Save"):
+			rule = self.create_test_rule(f"Async Event {event_name}", event=event_name)
+			rule.execution_mode = "Asynchronous"
+			rule.flags.ignore_validate = True
+			rule.save(ignore_permissions=True)
+
+			doc = frappe._dict(
+				{
+					"doctype": "ToDo",
+					"name": f"{self._test_prefix}-{event_name.replace(' ', '-')}",
+					"description": "Current event state",
+					"__islocal": 0,
+				}
+			)
+			old_doc = frappe._dict(
+				{
+					"doctype": "ToDo",
+					"name": doc.name,
+					"description": "Previous event state",
+				}
+			)
+
+			with mock.patch("flexirule.ruleflow.core.coordinator.frappe.enqueue") as enqueue:
+				RuleCoordinator.execute_single_rule(doc, rule, old_doc=old_doc, event_name=event_name)
+				RuleCoordinator.execute_single_rule(doc, rule, old_doc=old_doc, event_name=event_name)
+
+			self.assertEqual(enqueue.call_count, 1)
+			kwargs = enqueue.call_args.kwargs
+			self.assertTrue(kwargs["enqueue_after_commit"])
+			self.assertTrue(kwargs["deduplicate"])
+			self.assertEqual(kwargs["job_id"], RuleCoordinator._async_event_job_id(kwargs["event_payload"]))
+			self.assertEqual(kwargs["event_payload"]["event_name"], event_name)
+			self.assertEqual(
+				kwargs["event_payload"]["document"]["current"]["description"],
+				"Current event state",
+			)
+			self.assertEqual(
+				kwargs["event_payload"]["document"]["previous"]["description"],
+				"Previous event state",
+			)
+
+	def test_async_worker_uses_captured_snapshot_after_a_later_document_update(self):
+		"""The worker must not reload a newer DB state or lose the original old_doc."""
+		rule = self.create_test_rule("Async Snapshot Race", event="On Change")
+		rule.execution_mode = "Asynchronous"
+		rule.flags.ignore_validate = True
+		rule.save(ignore_permissions=True)
+
+		doc = frappe.get_doc({"doctype": "ToDo", "description": "Captured event state"})
+		doc.insert(ignore_permissions=True)
+		old_doc = frappe._dict(
+			{
+				"doctype": doc.doctype,
+				"name": doc.name,
+				"description": "Previous event state",
+			}
+		)
+		event_payload = RuleCoordinator._build_async_event_payload(
+			doc, rule, old_doc, "On Change"
+		)
+
+		# Simulate a subsequent transaction updating the record before RQ starts this job.
+		frappe.db.set_value("ToDo", doc.name, "description", "Later database state")
+		self.assertEqual(
+			frappe.db.get_value("ToDo", doc.name, "description"),
+			"Later database state",
+		)
+
+		with mock.patch("flexirule.ruleflow.core.engine.RuleEngine") as engine_class:
+			engine = engine_class.return_value
+			RuleCoordinator.run_rule_background(
+				rule_name=rule.name,
+				doc_doctype=doc.doctype,
+				doc_name=doc.name,
+				event_payload=event_payload,
+			)
+
+		engine_class.assert_called_once()
+		execution_context = engine_class.call_args.kwargs["execution_context"]
+		self.assertEqual(execution_context["event_name"], "On Change")
+		self.assertEqual(execution_context["old_doc"].description, "Previous event state")
+		self.assertEqual(engine.execute.call_args.args[0].description, "Captured event state")
+		self.assertEqual(engine.execute.call_args.kwargs["event_name"], "On Change")
+
+	def test_async_pending_job_guard_is_reset_on_rollback(self):
+		"""A rolled-back transaction must release its local dedupe key for a later retry."""
+		job_id = f"flexirule_test_{self._test_prefix}"
+		after_commit = mock.Mock()
+		after_rollback = mock.Mock()
+
+		with (
+			mock.patch.object(frappe.db, "after_commit", after_commit),
+			mock.patch.object(frappe.db, "after_rollback", after_rollback),
+			mock.patch("flexirule.ruleflow.core.coordinator.frappe.enqueue") as enqueue,
+		):
+			self.assertTrue(
+				RuleCoordinator._enqueue_after_commit_once(job_id, "flexirule.test.async_job", queue="default")
+			)
+			self.assertFalse(
+				RuleCoordinator._enqueue_after_commit_once(job_id, "flexirule.test.async_job", queue="default")
+			)
+			after_rollback.add.assert_called_once()
+			after_commit.add.assert_called_once()
+
+			# Frappe invokes this registered cleanup when the database transaction rolls back.
+			after_rollback.add.call_args.args[0]()
+			self.assertTrue(
+				RuleCoordinator._enqueue_after_commit_once(job_id, "flexirule.test.async_job", queue="default")
+			)
+
+		self.assertEqual(enqueue.call_count, 2)
+		self.assertTrue(enqueue.call_args.kwargs["enqueue_after_commit"])
+		self.assertTrue(enqueue.call_args.kwargs["deduplicate"])
