@@ -300,7 +300,9 @@ class RuleCoordinator:
 				scopes.pop()
 			pending = getattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, None)
 			if isinstance(pending, set):
-				pending.difference_update(scope)
+				pending.difference_update(
+					job["job_id"] for job in scope.values() if job.get("job_id")
+				)
 			raise
 		else:
 			if scopes and scopes[-1] is scope:
@@ -370,17 +372,30 @@ class RuleCoordinator:
 	@staticmethod
 	def _enqueue_async_job_after_commit(job: dict) -> None:
 		"""Use Frappe's native queue and transaction callback; no custom queue is created."""
+		enqueue_options = {"enqueue_after_commit": True}
+		if job.get("job_id"):
+			enqueue_options.update(job_id=job["job_id"], deduplicate=True)
+
 		try:
-			frappe.enqueue(
-				job["method"],
-				job_id=job["job_id"],
-				deduplicate=True,
-				enqueue_after_commit=True,
-				**job["kwargs"],
-			)
+			frappe.enqueue(job["method"], **enqueue_options, **job["kwargs"])
 		except Exception:
-			RuleCoordinator._get_pending_async_job_ids().discard(job["job_id"])
+			if job.get("job_id"):
+				RuleCoordinator._get_pending_async_job_ids().discard(job["job_id"])
 			raise
+
+	@staticmethod
+	def _enqueue_after_commit(method: str, **kwargs) -> bool:
+		"""Defer a non-deduplicated async action to the commit or enclosing Process scope."""
+		if getattr(frappe.local, RuleCoordinator.LOCAL_SUPPRESS_ASYNC_DISPATCH_DEPTH_KEY, 0):
+			return False
+
+		job = {"method": method, "kwargs": kwargs}
+		scopes = getattr(frappe.local, RuleCoordinator.LOCAL_ASYNC_DISPATCH_SCOPES_KEY, None)
+		if isinstance(scopes, list) and scopes:
+			scopes[-1][object()] = job
+		else:
+			RuleCoordinator._enqueue_async_job_after_commit(job)
+		return True
 
 	@staticmethod
 	def _enqueue_after_commit_once(job_id: str, method: str, **kwargs) -> bool:
