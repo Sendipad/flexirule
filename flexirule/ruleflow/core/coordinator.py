@@ -332,9 +332,7 @@ class RuleCoordinator:
 				except Exception:
 					if isinstance(pending, set):
 						pending.difference_update(
-							job.get("pending_key")
-							for job in scope.values()
-							if job.get("pending_key")
+							job.get("pending_key") for job in scope.values() if job.get("pending_key")
 						)
 					raise
 		finally:
