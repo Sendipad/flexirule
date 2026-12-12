@@ -1,10 +1,14 @@
 # Copyright (c) 2026, FlexiRule and contributors
 # For license information, please see license.txt
 
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+import frappe
 from frappe.tests.utils import FrappeTestCase
+from rq.job import JobStatus
 
+from flexirule.ruleflow.core.action_handlers.process import ProcessHandler
+from flexirule.ruleflow.core.coordinator import RuleCoordinator
 from flexirule.ruleflow.core.exceptions import MethodExecutionError
 from flexirule.ruleflow.core.process_contract_v2 import (
 	ExecutionContext,
@@ -192,3 +196,123 @@ class TestProcessRuntimeV2(FrappeTestCase):
 		self.assertEqual(result["status"], "skipped")
 		self.assertTrue(result["simulated"])
 		self.assertTrue(result["side_effects_suppressed"])
+
+	def setUp(self):
+		super().setUp()
+		setattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, None)
+		setattr(frappe.local, RuleCoordinator.LOCAL_ASYNC_DISPATCH_SCOPES_KEY, None)
+		setattr(frappe.local, RuleCoordinator.LOCAL_SUPPRESS_ASYNC_DISPATCH_DEPTH_KEY, 0)
+
+	def test_process_handler_active_v2_path_wraps_execution_and_postprocessing(self):
+		"""The real ProcessHandler delegates transactional work to the v2 savepoint boundary."""
+		executor = ProcessHandler.executor
+		invocation = self._invocation()
+		invocation.capabilities["transactional"] = True
+		action = frappe._dict(
+			process_name="Validation",
+			operation="value_in_range",
+			config="{}",
+			action_id="process-action-integration",
+			next_step_if_true="next",
+		)
+		context = {"doc": None, "vars": {}}
+		engine = Mock()
+		engine._get_action_config.return_value = {"field": "amount"}
+
+		def post_process(_action, _result, _context):
+			RuleCoordinator._enqueue_after_commit_once(
+				"child-job-one", "flexirule.test.async_job", queue="default"
+			)
+			RuleCoordinator._enqueue_after_commit_once(
+				"child-job-two", "flexirule.test.async_job", queue="short"
+			)
+
+		engine._post_process_action_result.side_effect = post_process
+		with (
+			patch.object(executor, "build_invocation", return_value=(invocation, object())),
+			patch.object(OperationAdapterRegistry, "execute", return_value={"ok": True}),
+			patch("flexirule.ruleflow.core.coordinator.frappe.enqueue") as enqueue,
+		):
+			result, next_id = ProcessHandler().execute(action, context, engine)
+
+		self.assertEqual(next_id, "next")
+		self.assertEqual(result["data"], {"ok": True})
+		engine._post_process_action_result.assert_called_once()
+		self.assertIn("process-action-integration", context["_process_post_processed_action_ids"])
+		enqueue.assert_called_once()
+		self.assertEqual(
+			enqueue.call_args.args[0],
+			"flexirule.ruleflow.core.coordinator.RuleCoordinator.dispatch_deferred_async_jobs",
+		)
+		self.assertTrue(enqueue.call_args.kwargs["enqueue_after_commit"])
+		self.assertEqual(len(enqueue.call_args.kwargs["jobs"]), 2)
+
+	def test_process_dispatch_registration_failure_rolls_back_v2_savepoint(self):
+		"""A failed batch registration rolls back Process DB writes before RuleEngine retries."""
+		executor = ProcessHandler.executor
+		invocation = self._invocation()
+		invocation.capabilities["transactional"] = True
+		doc = frappe.get_doc({"doctype": "ToDo", "description": "before"})
+		doc.insert(ignore_permissions=True)
+		action = frappe._dict(
+			process_name="Validation",
+			operation="value_in_range",
+			config="{}",
+			action_id="process-action-failure",
+		)
+		context = {"doc": doc, "vars": {}}
+
+		def execute_and_schedule(*_args):
+			frappe.db.set_value("ToDo", doc.name, "description", "inside process")
+			RuleCoordinator._enqueue_after_commit_once(
+				"event-failure-one", "flexirule.test.async_job", queue="default"
+			)
+			RuleCoordinator._enqueue_after_commit_once(
+				"event-failure-two", "flexirule.test.async_job", queue="default"
+			)
+			return {"ok": True}
+
+		with (
+			patch.object(executor, "build_invocation", return_value=(invocation, object())),
+			patch.object(OperationAdapterRegistry, "execute", side_effect=execute_and_schedule),
+			patch("flexirule.ruleflow.core.coordinator.frappe.enqueue", side_effect=RuntimeError("redis unavailable")) as enqueue,
+			patch.object(frappe.db, "release_savepoint", wraps=frappe.db.release_savepoint) as release,
+		):
+			with self.assertRaisesRegex(RuntimeError, "redis unavailable"):
+				executor.execute(action, context, {"field": "amount"})
+
+		enqueue.assert_called_once()  # One batch registration, never partial child callbacks.
+		release.assert_not_called()
+		self.assertEqual(frappe.db.get_value("ToDo", doc.name, "description"), "before")
+		self.assertNotIn(
+			"event-failure-one",
+			getattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, set()) or set(),
+		)
+
+	def test_dispatch_batch_skips_children_already_finished(self):
+		"""Retrying a batch after partial fan-out does not requeue a finished child."""
+		finished = Mock()
+		finished.get_status.return_value = JobStatus.FINISHED
+		jobs = [
+			{
+				"job_id": "finished-child",
+				"method": "flexirule.test.first",
+				"kwargs": {"queue": "default", "timeout": 30, "value": 1},
+			},
+			{
+				"job_id": "missing-child",
+				"method": "flexirule.test.second",
+				"kwargs": {"queue": "short", "timeout": 60, "value": 2},
+			},
+		]
+		with (
+			patch("frappe.utils.background_jobs.get_job", side_effect=[finished, None]),
+			patch("flexirule.ruleflow.core.coordinator.frappe.enqueue") as enqueue,
+		):
+			RuleCoordinator.dispatch_deferred_async_jobs(jobs)
+
+		enqueue.assert_called_once()
+		self.assertEqual(enqueue.call_args.args[0], "flexirule.test.second")
+		self.assertEqual(enqueue.call_args.kwargs["job_id"], "missing-child")
+		self.assertFalse(enqueue.call_args.kwargs["enqueue_after_commit"])
+		self.assertTrue(enqueue.call_args.kwargs["deduplicate"])

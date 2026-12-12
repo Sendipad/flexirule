@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import uuid
+from contextlib import nullcontext
 from typing import Any, ClassVar, Literal, cast
 
 import frappe
@@ -238,29 +240,85 @@ class ProcessOperationExecutor:
 				)
 			) from exc
 
-	def execute(self, action, context: dict[str, Any], config: dict[str, Any]) -> dict[str, Any]:
+	def execute(
+		self,
+		action,
+		context: dict[str, Any],
+		config: dict[str, Any],
+		after_execute=None,
+	) -> dict[str, Any]:
 		invocation, process_doc = self.build_invocation(action, context, config)
 		self.validate_invocation(invocation, action)
 
 		if invocation.context.dry_run and not self._can_execute_during_dry_run(invocation, action):
-			return self._build_dry_run_result(invocation)
+			payload = self._build_dry_run_result(invocation)
+			if callable(after_execute):
+				after_execute(payload)
+			return payload
 
-		raw_result = OperationAdapterRegistry.execute(invocation.adapter_key, invocation, process_doc)
-		result = self.normalize_result(raw_result)
-		self.validate_result(invocation, result)
-		payload = result.as_dict()
-		if invocation.context.dry_run:
-			payload.update(
-				{
-					"dry_run": True,
-					"simulated": True,
-					"side_effects_suppressed": True,
-				}
-			)
-			payload.setdefault("metrics", {}).update(
-				{"dry_run": True, "dry_run_executed": True, "simulated": True}
-			)
-		return payload
+		use_savepoint = bool((invocation.capabilities or {}).get("transactional"))
+		savepoint_name = f"fr_process_{uuid.uuid4().hex}"
+		savepoint_created = False
+		dispatch_scope = nullcontext()
+		if use_savepoint:
+			from flexirule.ruleflow.core.coordinator import RuleCoordinator
+
+			dispatch_scope = RuleCoordinator._defer_async_dispatch()
+
+		try:
+			# Register the one after-commit batch while the SQL savepoint can still
+			# be rolled back. Process result mutations are included in that same scope.
+			with dispatch_scope:
+				if use_savepoint:
+					frappe.db.savepoint(savepoint_name)
+					savepoint_created = True
+
+				raw_result = OperationAdapterRegistry.execute(
+					invocation.adapter_key, invocation, process_doc
+				)
+				result = self.normalize_result(raw_result)
+				self.validate_result(invocation, result)
+				payload = result.as_dict()
+
+				if invocation.context.dry_run:
+					payload.update(
+						{
+							"dry_run": True,
+							"simulated": True,
+							"side_effects_suppressed": True,
+						}
+					)
+					payload.setdefault("metrics", {}).update(
+						{"dry_run": True, "dry_run_executed": True, "simulated": True}
+					)
+
+				if callable(after_execute):
+					after_execute(payload)
+
+			if savepoint_created:
+				try:
+					frappe.db.release_savepoint(savepoint_name)
+					savepoint_created = False
+				except Exception:
+					# The async batch callback has already been registered. If RELEASE
+					# itself fails, use a full rollback so Frappe clears that callback too.
+					frappe.db.rollback()
+					savepoint_created = False
+					raise
+
+			return payload
+		except BaseException:
+			if savepoint_created:
+				try:
+					frappe.db.rollback(save_point=savepoint_name)
+				except Exception as rollback_error:
+					frappe.log_error(
+						_("Process savepoint rollback failed; aborting the outer transaction"),
+						str(rollback_error),
+					)
+					frappe.db.rollback()
+					savepoint_created = False
+			raise
 
 	def _can_execute_during_dry_run(self, invocation: OperationInvocation, action) -> bool:
 		"""Allow only explicitly approved, pure, synchronous Process operations."""

@@ -47,7 +47,7 @@ class ExecutionContext:
 			vars=context.get("vars") or {},
 			event_name=context.get("event_name"),
 			is_async=bool(context.get("is_async")),
-			dry_run=bool(context.get("dry_run")),
+			dry_run=bool(context.get("dry_run") or context.get("_dry_run")),
 			raw_context=context,
 		)
 

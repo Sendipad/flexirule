@@ -12,12 +12,13 @@ import copy
 import hashlib
 import json
 import re
+import uuid
 from contextlib import contextmanager
 from typing import Any, ClassVar, cast
 
 import frappe
 from frappe import _
-from frappe.utils import cast_fieldtype, cint
+from frappe.utils import cast_fieldtype, cint, flt
 
 
 def _clone_dry_run_context(context: dict) -> dict:
@@ -45,7 +46,7 @@ class RuleCoordinator:
 	LOCAL_PENDING_ASYNC_JOBS_KEY = "flexirule_pending_async_job_ids"
 	LOCAL_ASYNC_DISPATCH_SCOPES_KEY = "flexirule_async_dispatch_scopes"
 	LOCAL_SUPPRESS_ASYNC_DISPATCH_DEPTH_KEY = "flexirule_suppress_async_dispatch_depth"
-	ASYNC_EVENT_PAYLOAD_VERSION = 1
+	ASYNC_EVENT_PAYLOAD_VERSION = 2
 
 	# Registry-relevant fields on Rule
 	RUNTIME_SIGNATURE_FIELDS: ClassVar[set[str]] = {
@@ -249,7 +250,7 @@ class RuleCoordinator:
 				]
 			elif df.fieldtype == "Duration":
 				# Frappe stores Duration as integer seconds; cast_fieldtype does not handle it.
-				restored[fieldname] = cint(value)
+				restored[fieldname] = flt(value)
 			elif df.fieldtype in {
 				"Currency",
 				"Float",
@@ -284,11 +285,12 @@ class RuleCoordinator:
 	@staticmethod
 	@contextmanager
 	def _defer_async_dispatch():
-		"""Buffer async jobs across a FlexiRule-owned savepoint.
+		"""Buffer async jobs across a FlexiRule-owned savepoint scope.
 
-		Nested transactional Process operations merge into their parent scope. A failed
-		Process drops its jobs before control returns to the outer transaction, because
-		Frappe 15 savepoint rollback does not run transaction rollback callbacks.
+		Nested scopes merge into their parent. The outermost successful scope registers
+		one Frappe after-commit dispatcher job, so queue-registration failure cannot leave
+		partially registered callbacks for individual child jobs. The caller must keep
+		its SQL savepoint open until this context manager exits.
 		"""
 		scopes = getattr(frappe.local, RuleCoordinator.LOCAL_ASYNC_DISPATCH_SCOPES_KEY, None)
 		if not isinstance(scopes, list):
@@ -304,7 +306,9 @@ class RuleCoordinator:
 				scopes.pop()
 			pending = getattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, None)
 			if isinstance(pending, set):
-				pending.difference_update(job["job_id"] for job in scope.values() if job.get("job_id"))
+				pending.difference_update(
+					job.get("pending_key") for job in scope.values() if job.get("pending_key")
+				)
 			raise
 		else:
 			if scopes and scopes[-1] is scope:
@@ -312,15 +316,25 @@ class RuleCoordinator:
 			if scopes:
 				# Keep jobs pending until every enclosing FlexiRule savepoint succeeds.
 				scopes[-1].update(scope)
-			else:
+			elif scope:
+				pending = getattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, None)
 				try:
-					for job in scope.values():
-						RuleCoordinator._enqueue_async_job_after_commit(job)
+					# Exactly one callback is registered while the SQL savepoint is still
+					# rollback-capable. The dispatcher fans out children after commit.
+					frappe.enqueue(
+						"flexirule.ruleflow.core.coordinator.RuleCoordinator.dispatch_deferred_async_jobs",
+						jobs=list(scope.values()),
+						queue="default",
+						timeout=300,
+						job_id=f"flexirule_dispatch_{uuid.uuid4().hex}",
+						enqueue_after_commit=True,
+					)
 				except Exception:
-					pending = getattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, None)
 					if isinstance(pending, set):
 						pending.difference_update(
-							job["job_id"] for job in scope.values() if job.get("job_id")
+							job.get("pending_key")
+							for job in scope.values()
+							if job.get("pending_key")
 						)
 					raise
 		finally:
@@ -356,6 +370,11 @@ class RuleCoordinator:
 			"executed_by": str(frappe.session.user or ""),
 		}
 
+		# Repeated dispatches of this same snapshot within one request share a fingerprint.
+		# Independent occurrences still get unique IDs so legitimate repeated events survive.
+		fingerprint_json = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+		payload["event_fingerprint"] = hashlib.sha256(fingerprint_json.encode("utf-8")).hexdigest()
+		payload["occurrence_id"] = uuid.uuid4().hex
 		canonical_payload = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 		payload["event_id"] = hashlib.sha256(canonical_payload.encode("utf-8")).hexdigest()
 		return payload
@@ -389,9 +408,63 @@ class RuleCoordinator:
 		try:
 			frappe.enqueue(job["method"], **enqueue_options, **job["kwargs"])
 		except Exception:
-			if job.get("job_id"):
-				RuleCoordinator._get_pending_async_job_ids().discard(job["job_id"])
+			pending_key = job.get("pending_key") or job.get("job_id")
+			if pending_key:
+				RuleCoordinator._get_pending_async_job_ids().discard(pending_key)
 			raise
+
+	@staticmethod
+	def dispatch_deferred_async_jobs(jobs: list[dict[str, Any]]) -> None:
+		"""Fan out a committed job batch using Frappe's native RQ queues.
+
+		Already queued, running, or finished children are not submitted again if this
+		batch job is retried. Failed/missing children are re-submitted. RQ's retained job
+		metadata makes this best-effort idempotency, not an exactly-once guarantee.
+		"""
+		if not isinstance(jobs, list):
+			raise frappe.ValidationError(_("Deferred async job batch must be a list."))
+
+		from frappe.utils.background_jobs import get_job
+		from rq.job import JobStatus
+
+		failures = []
+		for index, job in enumerate(jobs):
+			if (
+				not isinstance(job, dict)
+				or not job.get("method")
+				or not isinstance(job.get("kwargs"), dict)
+				or not job.get("job_id")
+			):
+				failures.append(f"Invalid deferred job at index {index}")
+				continue
+
+			try:
+				existing_job = get_job(job["job_id"])
+				if existing_job and existing_job.get_status() in {
+					JobStatus.QUEUED,
+					JobStatus.STARTED,
+					JobStatus.FINISHED,
+				}:
+					continue
+
+				frappe.enqueue(
+					job["method"],
+					**job["kwargs"],
+					job_id=job["job_id"],
+					deduplicate=True,
+					enqueue_after_commit=False,
+				)
+			except Exception as exc:
+				failures.append(f"{job['method']}: {exc!s}")
+
+		if failures:
+			message = "\n".join(failures)
+			frappe.log_error(message, _("Deferred async job batch dispatch failed"))
+			raise frappe.ValidationError(
+				_("Failed to dispatch {0} deferred async job(s). See Error Log for details.").format(
+					len(failures)
+				)
+			)
 
 	@staticmethod
 	def _enqueue_after_commit(method: str, **kwargs) -> bool:
@@ -399,7 +472,11 @@ class RuleCoordinator:
 		if getattr(frappe.local, RuleCoordinator.LOCAL_SUPPRESS_ASYNC_DISPATCH_DEPTH_KEY, 0):
 			return False
 
-		job = {"method": method, "kwargs": kwargs}
+		job = {
+			"job_id": f"flexirule_job_{uuid.uuid4().hex}",
+			"method": method,
+			"kwargs": kwargs,
+		}
 		scopes = getattr(frappe.local, RuleCoordinator.LOCAL_ASYNC_DISPATCH_SCOPES_KEY, None)
 		if isinstance(scopes, list) and scopes:
 			scopes[-1][object()] = job
@@ -408,7 +485,9 @@ class RuleCoordinator:
 		return True
 
 	@staticmethod
-	def _enqueue_after_commit_once(job_id: str, method: str, **kwargs) -> bool:
+	def _enqueue_after_commit_once(
+		job_id: str, method: str, *, dedupe_key: str | None = None, **kwargs
+	) -> bool:
 		"""Schedule a deterministic job once per request, using Frappe's native queue.
 
 		The request-local guard prevents duplicate callbacks in one request. Frappe's
@@ -419,16 +498,22 @@ class RuleCoordinator:
 			return False
 
 		pending = RuleCoordinator._get_pending_async_job_ids()
-		if job_id in pending:
+		pending_key = dedupe_key or job_id
+		if pending_key in pending:
 			return False
 
-		pending.add(job_id)
-		job = {"job_id": job_id, "method": method, "kwargs": kwargs}
+		pending.add(pending_key)
+		job = {
+			"job_id": job_id,
+			"pending_key": pending_key,
+			"method": method,
+			"kwargs": kwargs,
+		}
 
 		scopes = getattr(frappe.local, RuleCoordinator.LOCAL_ASYNC_DISPATCH_SCOPES_KEY, None)
 		if isinstance(scopes, list) and scopes:
-			# Do not register Frappe's after_commit callback until the savepoint succeeds.
-			scopes[-1][job_id] = job
+			# Request-local fingerprint dedupe; every occurrence keeps a distinct RQ job ID.
+			scopes[-1][pending_key] = job
 		else:
 			RuleCoordinator._enqueue_async_job_after_commit(job)
 
@@ -976,6 +1061,7 @@ class RuleCoordinator:
 				RuleCoordinator._enqueue_after_commit_once(
 					RuleCoordinator._async_event_job_id(event_payload),
 					"flexirule.ruleflow.core.coordinator.RuleCoordinator.run_rule_background",
+					dedupe_key=event_payload["event_fingerprint"],
 					rule_name=rule_doc.name,
 					doc_doctype=doc.doctype,
 					doc_name=doc.name,
@@ -1017,7 +1103,8 @@ class RuleCoordinator:
 				if not isinstance(event_payload, dict):
 					raise frappe.ValidationError(_("Invalid async document-event payload."))
 
-				if event_payload.get("schema_version") != RuleCoordinator.ASYNC_EVENT_PAYLOAD_VERSION:
+				schema_version = event_payload.get("schema_version")
+				if schema_version not in {1, RuleCoordinator.ASYNC_EVENT_PAYLOAD_VERSION}:
 					raise frappe.ValidationError(_("Unsupported async document-event payload version."))
 
 				event_id = event_payload.get("event_id")
@@ -1028,6 +1115,27 @@ class RuleCoordinator:
 				expected_event_id = hashlib.sha256(canonical_payload.encode("utf-8")).hexdigest()
 				if not event_id or event_id != expected_event_id:
 					raise frappe.ValidationError(_("Async document-event payload integrity check failed."))
+
+				if schema_version >= 2:
+					fingerprint_payload = {
+						key: value
+						for key, value in unsigned_payload.items()
+						if key not in {"event_fingerprint", "occurrence_id"}
+					}
+					fingerprint_json = json.dumps(
+						fingerprint_payload,
+						sort_keys=True,
+						separators=(",", ":"),
+						ensure_ascii=True,
+					)
+					expected_fingerprint = hashlib.sha256(fingerprint_json.encode("utf-8")).hexdigest()
+					if (
+						not event_payload.get("occurrence_id")
+						or event_payload.get("event_fingerprint") != expected_fingerprint
+					):
+						raise frappe.ValidationError(
+							_("Async document-event occurrence identity check failed.")
+						)
 
 				rule_identity = event_payload.get("rule")
 				document_identity = event_payload.get("document")
