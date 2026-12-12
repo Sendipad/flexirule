@@ -17,7 +17,7 @@ from typing import Any, ClassVar, cast
 
 import frappe
 from frappe import _
-from frappe.utils import cint
+from frappe.utils import cast_fieldtype, cint
 
 
 def _clone_dry_run_context(context: dict) -> dict:
@@ -43,6 +43,8 @@ class RuleCoordinator:
 	LOCAL_REENTRY_STACK_KEY = "flexirule_runtime_reentry_stack"
 	LOCAL_CHANGED_FIELDS_KEY = "flexirule_runtime_changed_fields"
 	LOCAL_PENDING_ASYNC_JOBS_KEY = "flexirule_pending_async_job_ids"
+	LOCAL_ASYNC_DISPATCH_SCOPES_KEY = "flexirule_async_dispatch_scopes"
+	LOCAL_SUPPRESS_ASYNC_DISPATCH_DEPTH_KEY = "flexirule_suppress_async_dispatch_depth"
 	ASYNC_EVENT_PAYLOAD_VERSION = 1
 
 	# Registry-relevant fields on Rule
@@ -150,12 +152,13 @@ class RuleCoordinator:
 
 		if dry_run:
 			savepoint_name = "flexirule_dry_run"
-			try:
-				frappe.db.savepoint(savepoint_name)
-				result = _run()
-				return result
-			finally:
-				frappe.db.rollback(save_point=savepoint_name)
+			with RuleCoordinator._suppress_async_dispatch():
+				try:
+					frappe.db.savepoint(savepoint_name)
+					result = _run()
+					return result
+				finally:
+					frappe.db.rollback(save_point=savepoint_name)
 		else:
 			return _run()
 
@@ -202,12 +205,115 @@ class RuleCoordinator:
 			)
 
 		try:
-			# Remove live Document/child-row references and normalize date/time/Decimal values.
+			# JSON is the queue boundary; DocField metadata restores native values in the worker.
 			return json.loads(json.dumps(data, sort_keys=True, default=str))
 		except (TypeError, ValueError) as exc:
 			raise frappe.ValidationError(
 				_("Could not serialize async document-event context: {0}").format(str(exc))
 			) from exc
+
+	@staticmethod
+	def _restore_snapshot_field_types(snapshot: dict, doctype: str | None = None) -> dict:
+		"""Restore Frappe-native DocField values recursively before Document construction."""
+		if not isinstance(snapshot, dict):
+			raise frappe.ValidationError(_("Async document-event snapshot must be an object."))
+
+		restored = copy.deepcopy(snapshot)
+		resolved_doctype = doctype or restored.get("doctype")
+		if not resolved_doctype:
+			raise frappe.ValidationError(_("Async document-event snapshot is missing its DocType."))
+
+		meta = frappe.get_meta(resolved_doctype)
+		for df in meta.fields:
+			fieldname = df.fieldname
+			if not fieldname or fieldname not in restored:
+				continue
+
+			value = restored[fieldname]
+			if value is None or value == "":
+				continue
+
+			if df.fieldtype in ("Table", "Table MultiSelect"):
+				if not isinstance(value, list):
+					raise frappe.ValidationError(
+						_("Invalid child table snapshot for {0}.{1}.").format(resolved_doctype, fieldname)
+					)
+				restored[fieldname] = [
+					RuleCoordinator._restore_snapshot_field_types(row, df.options)
+					for row in value
+					if isinstance(row, dict)
+				]
+			elif df.fieldtype == "Duration":
+				# Frappe stores Duration as integer seconds; cast_fieldtype does not handle it.
+				restored[fieldname] = cint(value)
+			elif df.fieldtype in {
+				"Currency",
+				"Float",
+				"Percent",
+				"Int",
+				"Check",
+				"Date",
+				"Datetime",
+				"Time",
+			}:
+				restored[fieldname] = cast_fieldtype(df.fieldtype, value, show_warning=False)
+
+		# These standard fields are not included in Meta.fields but are native Datetime values.
+		for fieldname in ("creation", "modified"):
+			value = restored.get(fieldname)
+			if value not in (None, ""):
+				restored[fieldname] = cast_fieldtype("Datetime", value, show_warning=False)
+
+		return restored
+
+	@staticmethod
+	@contextmanager
+	def _suppress_async_dispatch():
+		"""Suppress async side effects while a FlexiRule dry-run savepoint is active."""
+		depth = int(getattr(frappe.local, RuleCoordinator.LOCAL_SUPPRESS_ASYNC_DISPATCH_DEPTH_KEY, 0) or 0)
+		setattr(frappe.local, RuleCoordinator.LOCAL_SUPPRESS_ASYNC_DISPATCH_DEPTH_KEY, depth + 1)
+		try:
+			yield
+		finally:
+			setattr(frappe.local, RuleCoordinator.LOCAL_SUPPRESS_ASYNC_DISPATCH_DEPTH_KEY, depth)
+
+	@staticmethod
+	@contextmanager
+	def _defer_async_dispatch():
+		"""Buffer async jobs across a FlexiRule-owned savepoint.
+
+		Nested transactional Process operations merge into their parent scope. A failed
+		Process drops its jobs before control returns to the outer transaction, because
+		Frappe 15 savepoint rollback does not run transaction rollback callbacks.
+		"""
+		scopes = getattr(frappe.local, RuleCoordinator.LOCAL_ASYNC_DISPATCH_SCOPES_KEY, None)
+		if not isinstance(scopes, list):
+			scopes = []
+			setattr(frappe.local, RuleCoordinator.LOCAL_ASYNC_DISPATCH_SCOPES_KEY, scopes)
+
+		scope = {}
+		scopes.append(scope)
+		try:
+			yield
+		except BaseException:
+			if scopes and scopes[-1] is scope:
+				scopes.pop()
+			pending = getattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, None)
+			if isinstance(pending, set):
+				pending.difference_update(scope)
+			raise
+		else:
+			if scopes and scopes[-1] is scope:
+				scopes.pop()
+			if scopes:
+				# Keep jobs pending until every enclosing FlexiRule savepoint succeeds.
+				scopes[-1].update(scope)
+			else:
+				for job in scope.values():
+					RuleCoordinator._enqueue_async_job_after_commit(job)
+		finally:
+			if not scopes:
+				setattr(frappe.local, RuleCoordinator.LOCAL_ASYNC_DISPATCH_SCOPES_KEY, None)
 
 	@staticmethod
 	def _build_async_event_payload(doc: Any, rule_doc: Any, old_doc: Any, event_name: str) -> dict:
@@ -247,13 +353,7 @@ class RuleCoordinator:
 		return f"flexirule_doc_event_{event_payload['event_id']}"
 
 	@staticmethod
-	def _enqueue_after_commit_once(job_id: str, method: str, **kwargs) -> bool:
-		"""Schedule one deterministic job per payload in the current DB transaction.
-
-		Frappe defers queue insertion until commit, so the RQ deduplication check alone
-		cannot see a second identical enqueue in the same transaction. This request-local
-		guard prevents duplicate callbacks; job_id/deduplicate protects across requests.
-		"""
+	def _get_pending_async_job_ids() -> set:
 		pending = getattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, None)
 		if not isinstance(pending, set):
 			pending = set()
@@ -265,21 +365,47 @@ class RuleCoordinator:
 			frappe.db.after_commit.add(clear_pending)
 			frappe.db.after_rollback.add(clear_pending)
 
+		return pending
+
+	@staticmethod
+	def _enqueue_async_job_after_commit(job: dict) -> None:
+		"""Use Frappe's native queue and transaction callback; no custom queue is created."""
+		try:
+			frappe.enqueue(
+				job["method"],
+				job_id=job["job_id"],
+				deduplicate=True,
+				enqueue_after_commit=True,
+				**job["kwargs"],
+			)
+		except Exception:
+			RuleCoordinator._get_pending_async_job_ids().discard(job["job_id"])
+			raise
+
+	@staticmethod
+	def _enqueue_after_commit_once(job_id: str, method: str, **kwargs) -> bool:
+		"""Schedule a deterministic job once per request, using Frappe's native queue.
+
+		The request-local guard prevents duplicate callbacks in one request. Frappe's
+		deduplicate option is best-effort across concurrent requests when enqueue_after_commit
+		is enabled; it is not an atomic cross-request reservation.
+		"""
+		if getattr(frappe.local, RuleCoordinator.LOCAL_SUPPRESS_ASYNC_DISPATCH_DEPTH_KEY, 0):
+			return False
+
+		pending = RuleCoordinator._get_pending_async_job_ids()
 		if job_id in pending:
 			return False
 
 		pending.add(job_id)
-		try:
-			frappe.enqueue(
-				method,
-				job_id=job_id,
-				deduplicate=True,
-				enqueue_after_commit=True,
-				**kwargs,
-			)
-		except Exception:
-			pending.discard(job_id)
-			raise
+		job = {"job_id": job_id, "method": method, "kwargs": kwargs}
+
+		scopes = getattr(frappe.local, RuleCoordinator.LOCAL_ASYNC_DISPATCH_SCOPES_KEY, None)
+		if isinstance(scopes, list) and scopes:
+			# Do not register Frappe's after_commit callback until the savepoint succeeds.
+			scopes[-1][job_id] = job
+		else:
+			RuleCoordinator._enqueue_async_job_after_commit(job)
 
 		return True
 
@@ -916,7 +1042,7 @@ class RuleCoordinator:
 				if doc_name and str(doc_name) != str(payload_docname):
 					raise frappe.ValidationError(_("Async document-event document name mismatch."))
 
-				doc = frappe.get_doc(current_snapshot)
+				doc = frappe.get_doc(RuleCoordinator._restore_snapshot_field_types(current_snapshot))
 				previous_snapshot = document_identity.get("previous")
 				if previous_snapshot is not None and (
 					not isinstance(previous_snapshot, dict)
@@ -926,7 +1052,13 @@ class RuleCoordinator:
 					# Rename events legitimately have different old/current names.
 					raise frappe.ValidationError(_("Async previous-document snapshot identity mismatch."))
 
-				old_doc = frappe.get_doc(previous_snapshot) if previous_snapshot is not None else None
+				old_doc = (
+					RuleCoordinator._restore_snapshot_field_types(previous_snapshot)
+					if previous_snapshot is not None
+					else None
+				)
+				if old_doc is not None:
+					old_doc = frappe.get_doc(old_doc)
 				event_name = event_payload.get("event_name")
 				if not event_name:
 					raise frappe.ValidationError(_("Async document-event payload is missing its event name."))
