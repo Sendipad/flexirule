@@ -1,9 +1,8 @@
 # Copyright (c) 2026, FlexiRule and contributors
 # For license information, please see license.txt
 
-from unittest.mock import Mock, patch
-
 from typing import Any
+from unittest.mock import Mock, patch
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
