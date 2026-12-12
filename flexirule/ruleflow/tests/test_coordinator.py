@@ -579,6 +579,7 @@ class TestRuleCoordinator(FrappeTestCase):
 			mock.patch.object(frappe.db, "after_commit", commit_callbacks),
 			mock.patch.object(frappe.db, "after_rollback", rollback_callbacks),
 			mock.patch("frappe.utils.background_jobs.get_queue", return_value=queue),
+			mock.patch("frappe.utils.background_jobs.get_job", return_value=None),
 		):
 			self.assertTrue(
 				RuleCoordinator._enqueue_after_commit_once(
@@ -608,6 +609,7 @@ class TestRuleCoordinator(FrappeTestCase):
 			mock.patch.object(frappe.db, "after_commit", commit_callbacks),
 			mock.patch.object(frappe.db, "after_rollback", rollback_callbacks),
 			mock.patch("frappe.utils.background_jobs.get_queue", return_value=queue),
+			mock.patch("frappe.utils.background_jobs.get_job", return_value=None),
 		):
 			RuleCoordinator._enqueue_after_commit_once(
 				f"{job_id}_commit", "flexirule.test.async_job", queue="default"
