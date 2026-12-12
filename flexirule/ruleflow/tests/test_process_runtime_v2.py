@@ -322,7 +322,9 @@ class TestProcessRuntimeV2(FrappeTestCase):
 					frappe.db, "savepoint", side_effect=lambda *_args, **_kwargs: events.append("savepoint")
 				),
 				patch.object(
-					frappe.db, "release_savepoint", side_effect=lambda *_args, **_kwargs: events.append("release")
+					frappe.db,
+					"release_savepoint",
+					side_effect=lambda *_args, **_kwargs: events.append("release"),
 				),
 			):
 				executor.execute(action, context, {"field": "amount"})

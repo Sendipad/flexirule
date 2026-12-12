@@ -19,7 +19,8 @@ from typing import Any, ClassVar, cast
 import frappe
 from frappe import _
 from frappe.utils import cint
-from frappe.utils.data import cast as frappe_cast, flt
+from frappe.utils.data import cast as frappe_cast
+from frappe.utils.data import flt
 
 
 def _clone_dry_run_context(context: dict) -> dict:
