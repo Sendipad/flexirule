@@ -580,7 +580,6 @@ class TestRuleCoordinator(FrappeTestCase):
 			RuleCoordinator._async_event_job_id(second),
 		)
 
-
 	def test_identical_events_in_separate_transactions_are_queued_separately(self):
 		"""The same snapshot in a later transaction is a new occurrence, not a duplicate."""
 		rule = frappe._dict(
