@@ -711,6 +711,7 @@ class TestRuleCoordinator(FrappeTestCase):
 
 	def test_async_snapshot_restores_frappe_field_types_recursively(self):
 		"""Date/time/numeric fields retain their DocField types, including child rows."""
+
 		def field(fieldname, fieldtype, options=None):
 			return frappe._dict(fieldname=fieldname, fieldtype=fieldtype, options=options)
 
@@ -764,4 +765,3 @@ class TestRuleCoordinator(FrappeTestCase):
 		self.assertIsInstance(restored["amount"], float)
 		self.assertIsInstance(restored["items"][0]["service_date"], datetime.date)
 		self.assertEqual(restored["items"][0]["elapsed_seconds"], 75)
-
