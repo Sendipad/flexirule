@@ -394,8 +394,10 @@ class DocumentActionHandler(ActionHandler):
 		doc_data.update(static_values)
 
 		if is_async:
-			# Enqueue document creation
-			frappe.enqueue(
+			# Share the coordinator's savepoint-aware deferral and Frappe's native queue.
+			from flexirule.ruleflow.core.coordinator import RuleCoordinator
+
+			RuleCoordinator._enqueue_after_commit(
 				"flexirule.ruleflow.core.action_handlers.document_action._async_create_doc",
 				queue="default",
 				doc_data=doc_data,

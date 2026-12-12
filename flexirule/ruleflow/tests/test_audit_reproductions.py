@@ -1,11 +1,14 @@
 # Copyright (c) 2026, FlexiRule and contributors
 # For license information, please see license.txt
 
+from unittest.mock import patch
+
 import frappe
 from frappe.exceptions import ValidationError
 
 from flexirule.ruleflow.core.action_handlers.document_action import DocumentActionHandler
 from flexirule.ruleflow.core.action_handlers.sub_rule import MAX_SUB_RULE_DEPTH, SubRuleHandler
+from flexirule.ruleflow.core.coordinator import RuleCoordinator
 from flexirule.ruleflow.core.engine import RuleEngine, SafeFrappeAPI
 from flexirule.ruleflow.core.exceptions import CycleDetectedError
 from flexirule.ruleflow.core.permissions import validate_safe_eval
@@ -73,3 +76,27 @@ class TestAuditReproductions(FlexiRuleTestCase):
 				handler.execute(action, context, engine)
 		finally:
 			frappe.delete_doc("Rule", sub_rule.name, force=True, ignore_permissions=True)
+
+	def test_async_document_action_enqueue_is_deferred_until_commit(self):
+		"""Async Create New actions must not escape the rule's transaction."""
+		handler = DocumentActionHandler()
+
+		with patch("flexirule.ruleflow.core.action_handlers.document_action.frappe.enqueue") as enqueue:
+			result = handler._create_new("ToDo", {}, {}, frappe._dict(), False, True)
+
+		self.assertEqual(result, {"enqueued": True, "doctype": "ToDo"})
+		enqueue.assert_called_once()
+		self.assertTrue(enqueue.call_args.kwargs["enqueue_after_commit"])
+
+	def test_async_document_action_waits_for_transactional_process_scope(self):
+		"""Async Create New is buffered until the transactional Process scope succeeds."""
+		handler = DocumentActionHandler()
+
+		with patch("flexirule.ruleflow.core.action_handlers.document_action.frappe.enqueue") as enqueue:
+			with RuleCoordinator._defer_async_dispatch():
+				result = handler._create_new("ToDo", {}, {}, frappe._dict(), False, True)
+				self.assertEqual(result, {"enqueued": True, "doctype": "ToDo"})
+				enqueue.assert_not_called()
+
+			enqueue.assert_called_once()
+			self.assertTrue(enqueue.call_args.kwargs["enqueue_after_commit"])

@@ -16,7 +16,7 @@ import time
 import traceback
 import uuid
 from concurrent.futures import TimeoutError as FuturesTimeoutError
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 
 import frappe
 import jsonschema
@@ -688,8 +688,16 @@ class RuleEngine:
 					except Exception:
 						pass
 
-				# Shared post-processing (output mapping, return validation, mutation)
-				self._post_process_action_result(current, result, context)
+				# ProcessHandler may already have applied shared post-processing inside
+				# the Process v2 savepoint. Avoid applying result mutations twice.
+				processed_actions = context.get("_process_post_processed_action_ids")
+				action_key = current.action_id or current.name or id(current)
+				if isinstance(processed_actions, set) and action_key in processed_actions:
+					processed_actions.discard(action_key)
+					if not processed_actions:
+						context.pop("_process_post_processed_action_ids", None)
+				else:
+					self._post_process_action_result(current, result, context)
 
 				# Record duration
 				step_duration = (time.time() - step_start_time) * 1000
@@ -1204,24 +1212,34 @@ class RuleEngine:
 
 				# 2. Runtime Contract: transactional (wrap in savepoint)
 				use_savepoint = op_def and op_def.transactional
-				savepoint_name = f"process_{process_doc.name}_{operation}_{attempt}"
+				savepoint_name = f"fr_process_{uuid.uuid4().hex}"
 
+				# A Process savepoint is a rollback boundary. Buffer async document events
+				# raised by its writes until this operation has succeeded and released it.
+				dispatch_scope: AbstractContextManager[None]
 				if use_savepoint:
-					frappe.db.savepoint(savepoint_name)
+					from flexirule.ruleflow.core.coordinator import RuleCoordinator
+
+					dispatch_scope = RuleCoordinator._defer_async_dispatch()
+				else:
+					dispatch_scope = nullcontext()
 
 				try:
-					# Call the Process execute method
-					result = process_doc.execute(context, func=operation, config=config)
+					with dispatch_scope:
+						if use_savepoint:
+							frappe.db.savepoint(savepoint_name)
 
-					# 3. Runtime Contract: output_schema validation
-					if op_def and op_def.output_schema:
-						self._validate_output_against_schema(result, op_def.output_schema, operation)
+						# Call the Process execute method
+						result = process_doc.execute(context, func=operation, config=config)
+
+						# 3. Runtime Contract: output_schema validation
+						if op_def and op_def.output_schema:
+							self._validate_output_against_schema(result, op_def.output_schema, operation)
 
 					if use_savepoint:
 						frappe.db.release_savepoint(savepoint_name)
 
 					return result
-
 				except Exception:
 					if use_savepoint:
 						try:
@@ -1231,8 +1249,8 @@ class RuleEngine:
 								_("Rolled back to savepoint for {0}:{1}").format(process_doc.name, operation),
 							)
 						except Exception:
-							pass  # Savepoint might not exist
-					raise
+							pass  # Savepoint might no longer exist
+						raise
 
 			except Exception as e:
 				last_error = e
