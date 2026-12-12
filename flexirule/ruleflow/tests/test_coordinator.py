@@ -5,6 +5,7 @@
 Tests for FlexiRule Rule Coordinator
 """
 
+import datetime
 import json
 import unittest
 from unittest import mock
@@ -25,6 +26,8 @@ class TestRuleCoordinator(FrappeTestCase):
 
 		self._test_prefix = f"FRX_COORD_{uuid.uuid4().hex[:8]}"
 		setattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, None)
+		setattr(frappe.local, RuleCoordinator.LOCAL_ASYNC_DISPATCH_SCOPES_KEY, None)
+		setattr(frappe.local, RuleCoordinator.LOCAL_SUPPRESS_ASYNC_DISPATCH_DEPTH_KEY, 0)
 		RuleCoordinator.clear_cache()
 
 	def tearDown(self):
@@ -43,6 +46,8 @@ class TestRuleCoordinator(FrappeTestCase):
 			for l in logs:
 				frappe.delete_doc("Rule Execution Log", l, force=True, ignore_permissions=True)
 		setattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, None)
+		setattr(frappe.local, RuleCoordinator.LOCAL_ASYNC_DISPATCH_SCOPES_KEY, None)
+		setattr(frappe.local, RuleCoordinator.LOCAL_SUPPRESS_ASYNC_DISPATCH_DEPTH_KEY, 0)
 		RuleCoordinator.clear_cache()
 		super().tearDown()
 
@@ -617,3 +622,146 @@ class TestRuleCoordinator(FrappeTestCase):
 		execution_context = engine_class.call_args.kwargs["execution_context"]
 		self.assertEqual(execution_context["old_doc"].name, old_doc.name)
 		self.assertEqual(engine.execute.call_args.args[0].name, doc.name)
+
+	def test_async_dispatch_scope_discards_jobs_after_transactional_process_rollback(self):
+		"""A failed transactional Process must not enqueue jobs from its rolled-back savepoint."""
+		rule = self.create_async_test_rule("Async Process Savepoint", "On Change")
+		engine = RuleEngine(rule)
+		doc = frappe.get_doc({"doctype": "ToDo", "description": "Before Process"})
+		doc.insert(ignore_permissions=True)
+		job_id = f"flexirule_process_rollback_{self._test_prefix}"
+
+		process_doc = frappe._dict(name="Test Process")
+
+		def get_operation(_operation):
+			return frappe._dict(
+				requires_doc=0,
+				writes_to="None",
+				has_side_effect=0,
+				transactional=1,
+				output_schema=None,
+			)
+
+		def fail_after_scheduling(_context, func=None, config=None):
+			frappe.db.set_value("ToDo", doc.name, "description", "Must be rolled back")
+			RuleCoordinator._enqueue_after_commit_once(job_id, "flexirule.test.async_job", queue="default")
+			raise RuntimeError("intentional Process failure")
+
+		process_doc.get_operation = get_operation
+		process_doc.execute = fail_after_scheduling
+
+		with mock.patch("flexirule.ruleflow.core.coordinator.frappe.enqueue") as enqueue:
+			with self.assertRaises(Exception):
+				engine._call_process_with_retry(
+					process_doc, "Test Operation", {}, {"doc": doc}, retry_count=0, timeout=30
+				)
+
+			enqueue.assert_not_called()
+
+		self.assertEqual(frappe.db.get_value("ToDo", doc.name, "description"), "Before Process")
+		self.assertNotIn(
+			job_id,
+			getattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, set()) or set(),
+		)
+
+	def test_async_dispatch_scope_flushes_jobs_only_after_process_success(self):
+		"""A successful transactional Process releases its buffered events to Frappe's queue."""
+		rule = self.create_async_test_rule("Async Process Success", "On Change")
+		engine = RuleEngine(rule)
+		job_id = f"flexirule_process_success_{self._test_prefix}"
+
+		process_doc = frappe._dict(name="Test Process")
+
+		def get_operation(_operation):
+			return frappe._dict(
+				requires_doc=0,
+				writes_to="None",
+				has_side_effect=0,
+				transactional=1,
+				output_schema=None,
+			)
+
+		def succeed_after_scheduling(_context, func=None, config=None):
+			RuleCoordinator._enqueue_after_commit_once(job_id, "flexirule.test.async_job", queue="default")
+			return {"success": True}
+
+		process_doc.get_operation = get_operation
+		process_doc.execute = succeed_after_scheduling
+
+		with mock.patch("flexirule.ruleflow.core.coordinator.frappe.enqueue") as enqueue:
+			result = engine._call_process_with_retry(
+				process_doc, "Test Operation", {}, {"doc": None}, retry_count=0, timeout=30
+			)
+
+		self.assertEqual(result, {"success": True})
+		enqueue.assert_called_once()
+		self.assertTrue(enqueue.call_args.kwargs["enqueue_after_commit"])
+
+	def test_dry_run_suppresses_async_dispatch(self):
+		"""Async jobs raised by document hooks during a dry-run must be suppressed."""
+		job_id = f"flexirule_dry_run_{self._test_prefix}"
+		with mock.patch("flexirule.ruleflow.core.coordinator.frappe.enqueue") as enqueue:
+			with RuleCoordinator._suppress_async_dispatch():
+				self.assertFalse(
+					RuleCoordinator._enqueue_after_commit_once(
+						job_id, "flexirule.test.async_job", queue="default"
+					)
+				)
+			enqueue.assert_not_called()
+
+	def test_async_snapshot_restores_frappe_field_types_recursively(self):
+		"""Date/time/numeric fields retain their DocField types, including child rows."""
+		def field(fieldname, fieldtype, options=None):
+			return frappe._dict(fieldname=fieldname, fieldtype=fieldtype, options=options)
+
+		metadata = {
+			"Parent": frappe._dict(
+				fields=[
+					field("planned_date", "Date"),
+					field("starts_at", "Datetime"),
+					field("reminder_time", "Time"),
+					field("duration_seconds", "Duration"),
+					field("amount", "Currency"),
+					field("items", "Table", "Child Row"),
+				]
+			),
+			"Child Row": frappe._dict(
+				fields=[
+					field("service_date", "Date"),
+					field("elapsed_seconds", "Duration"),
+				]
+			),
+		}
+
+		snapshot = {
+			"doctype": "Parent",
+			"name": "PARENT-1",
+			"planned_date": "2026-12-11",
+			"starts_at": "2026-12-11 10:30:00",
+			"reminder_time": "01:15:00",
+			"duration_seconds": "3600",
+			"amount": "12.50",
+			"items": [
+				{
+					"doctype": "Child Row",
+					"name": "CHILD-1",
+					"service_date": "2026-12-10",
+					"elapsed_seconds": "75",
+				}
+			],
+		}
+
+		with mock.patch(
+			"flexirule.ruleflow.core.coordinator.frappe.get_meta",
+			side_effect=lambda doctype: metadata[doctype],
+		):
+			restored = RuleCoordinator._restore_snapshot_field_types(snapshot)
+
+		self.assertIsInstance(restored["planned_date"], datetime.date)
+		self.assertIsInstance(restored["starts_at"], datetime.datetime)
+		self.assertIsInstance(restored["reminder_time"], datetime.timedelta)
+		self.assertEqual(restored["duration_seconds"], 3600)
+		self.assertIsInstance(restored["amount"], float)
+		self.assertIsInstance(restored["items"][0]["service_date"], datetime.date)
+		self.assertEqual(restored["items"][0]["elapsed_seconds"], 75)
+
