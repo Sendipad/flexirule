@@ -215,7 +215,7 @@ class TestProcessRuntimeV2(FrappeTestCase):
 			action_id="process-action-integration",
 			next_step_if_true="next",
 		)
-		context = {"doc": None, "vars": {}}
+		context: dict[str, Any] = {"doc": None, "vars": {}}
 		engine = Mock()
 		engine._get_action_config.return_value = {"field": "amount"}
 
@@ -275,7 +275,10 @@ class TestProcessRuntimeV2(FrappeTestCase):
 		with (
 			patch.object(executor, "build_invocation", return_value=(invocation, object())),
 			patch.object(OperationAdapterRegistry, "execute", side_effect=execute_and_schedule),
-			patch("flexirule.ruleflow.core.coordinator.frappe.enqueue", side_effect=RuntimeError("redis unavailable")) as enqueue,
+			patch(
+				"flexirule.ruleflow.core.coordinator.frappe.enqueue",
+				side_effect=RuntimeError("redis unavailable"),
+			) as enqueue,
 			patch.object(frappe.db, "release_savepoint", wraps=frappe.db.release_savepoint) as release,
 		):
 			with self.assertRaisesRegex(RuntimeError, "redis unavailable"):
