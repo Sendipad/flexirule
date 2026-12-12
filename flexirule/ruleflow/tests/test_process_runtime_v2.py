@@ -292,11 +292,23 @@ class TestProcessRuntimeV2(FrappeTestCase):
 			action_id="process-action-failure",
 		)
 		context = {"doc": doc, "vars": {}}
+		async_rule = frappe._dict(
+			name="Test Async Rule",
+			version=1,
+			modified="2026-12-12 10:00:00",
+			execution_mode="Asynchronous",
+			trigger_event="On Change",
+		)
+		event_doc = frappe._dict(
+			doctype="ToDo",
+			name=doc.name,
+			description="inside process",
+		)
 
 		def execute_and_schedule(*_args):
 			frappe.db.set_value("ToDo", doc.name, "description", "inside process")
-			RuleCoordinator._enqueue_after_commit_once(
-				"event-failure-one", "flexirule.test.async_job", queue="default"
+			RuleCoordinator.execute_single_rule(
+				event_doc, async_rule, event_name="On Change"
 			)
 			RuleCoordinator._enqueue_after_commit_once(
 				"event-failure-two", "flexirule.test.async_job", queue="default"
@@ -318,9 +330,9 @@ class TestProcessRuntimeV2(FrappeTestCase):
 		enqueue.assert_called_once()  # One batch registration, never partial child callbacks.
 		release.assert_not_called()
 		self.assertEqual(frappe.db.get_value("ToDo", doc.name, "description"), "before")
-		self.assertNotIn(
-			"event-failure-one",
+		self.assertEqual(
 			getattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, set()) or set(),
+			set(),
 		)
 
 	def test_dispatch_batch_skips_children_already_finished(self):
