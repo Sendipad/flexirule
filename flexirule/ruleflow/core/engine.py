@@ -688,8 +688,16 @@ class RuleEngine:
 					except Exception:
 						pass
 
-				# Shared post-processing (output mapping, return validation, mutation)
-				self._post_process_action_result(current, result, context)
+				# ProcessHandler may already have applied shared post-processing inside
+				# the Process v2 savepoint. Avoid applying result mutations twice.
+				processed_actions = context.get("_process_post_processed_action_ids")
+				action_key = current.action_id or current.name or id(current)
+				if isinstance(processed_actions, set) and action_key in processed_actions:
+					processed_actions.discard(action_key)
+					if not processed_actions:
+						context.pop("_process_post_processed_action_ids", None)
+				else:
+					self._post_process_action_result(current, result, context)
 
 				# Record duration
 				step_duration = (time.time() - step_start_time) * 1000
@@ -1216,11 +1224,11 @@ class RuleEngine:
 				else:
 					dispatch_scope = nullcontext()
 
-				with dispatch_scope:
-					if use_savepoint:
-						frappe.db.savepoint(savepoint_name)
+				try:
+					with dispatch_scope:
+						if use_savepoint:
+							frappe.db.savepoint(savepoint_name)
 
-					try:
 						# Call the Process execute method
 						result = process_doc.execute(context, func=operation, config=config)
 
@@ -1228,23 +1236,22 @@ class RuleEngine:
 						if op_def and op_def.output_schema:
 							self._validate_output_against_schema(result, op_def.output_schema, operation)
 
-						if use_savepoint:
-							frappe.db.release_savepoint(savepoint_name)
+					if use_savepoint:
+						frappe.db.release_savepoint(savepoint_name)
 
-						return result
-
-					except Exception:
-						if use_savepoint:
-							try:
-								frappe.db.rollback(save_point=savepoint_name)
-								self._log(
-									"INFO",
-									_("Rolled back to savepoint for {0}:{1}").format(
-										process_doc.name, operation
-									),
-								)
-							except Exception:
-								pass  # Savepoint might not exist
+					return result
+				except Exception:
+					if use_savepoint:
+						try:
+							frappe.db.rollback(save_point=savepoint_name)
+							self._log(
+								"INFO",
+								_("Rolled back to savepoint for {0}:{1}").format(
+									process_doc.name, operation
+								),
+							)
+						except Exception:
+							pass  # Savepoint might no longer exist
 						raise
 
 			except Exception as e:

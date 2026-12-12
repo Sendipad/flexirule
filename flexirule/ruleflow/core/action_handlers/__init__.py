@@ -190,7 +190,16 @@ class ActionHandler(ABC):
 			# Copy rather than mutate caller-owned context shared with the engine.
 			dry_run_context = dict(context or {})
 			dry_run_context["_dry_run"] = True
-			return self.execute(action, dry_run_context, engine)
+			result = self.execute(action, dry_run_context, engine)
+
+			# ProcessHandler executes shared result handling inside its transaction scope.
+			# Preserve that fact on the original context so RuleEngine will not repeat it.
+			processed_actions = dry_run_context.get("_process_post_processed_action_ids")
+			if processed_actions:
+				context.setdefault("_process_post_processed_action_ids", set()).update(
+					processed_actions
+				)
+			return result
 		if behavior != "simulate":
 			raise RuntimeError(
 				f"Unsupported dry_run_behavior {behavior!r} on {type(self).__name__}; refusing execution"

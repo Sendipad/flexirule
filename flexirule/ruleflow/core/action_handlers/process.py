@@ -97,9 +97,23 @@ class ProcessHandler(ActionHandler):
 		if action_config.get("input_mapping"):
 			config = apply_input_mapping(context, action_config.get("input_mapping"), config)
 
-		# Execute through centralized declarative runtime v2 path
-		# (adapter registry + strict config/result schemas + policy gate).
-		result = self.executor.execute(action, context, config)
+		# Include RuleEngine's shared result mapping and mutation handling inside the
+		# v2 executor's savepoint. The engine action loop skips the second invocation.
+		action_key = getattr(action, "action_id", None) or getattr(action, "name", None) or id(action)
+
+		def post_process(result):
+			engine._post_process_action_result(action, result, context)
+			context.setdefault("_process_post_processed_action_ids", set()).add(action_key)
+
+		try:
+			result = self.executor.execute(action, context, config, after_execute=post_process)
+		except BaseException:
+			processed = context.get("_process_post_processed_action_ids")
+			if isinstance(processed, set):
+				processed.discard(action_key)
+				if not processed:
+					context.pop("_process_post_processed_action_ids", None)
+			raise
 
 		return result, getattr(action, "next_step_if_true", None)
 

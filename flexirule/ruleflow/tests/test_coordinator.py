@@ -557,6 +557,64 @@ class TestRuleCoordinator(FrappeTestCase):
 		self.assertTrue(enqueue.call_args.kwargs["deduplicate"])
 		after_rollback.add.call_args.args[0]()
 
+
+	def test_identical_snapshots_have_distinct_event_occurrence_ids(self):
+		"""Two legitimate identical lifecycle events must not collapse into one RQ job."""
+		rule = frappe._dict(
+			name="Rule-Occurrence",
+			version=1,
+			modified="2026-12-12 10:00:00",
+		)
+		doc = frappe._dict(
+			doctype="ToDo",
+			name=f"{self._test_prefix}-OCCURRENCE",
+			description="unchanged",
+		)
+		first = RuleCoordinator._build_async_event_payload(doc, rule, None, "Before Print")
+		second = RuleCoordinator._build_async_event_payload(doc, rule, None, "Before Print")
+
+		self.assertEqual(first["event_fingerprint"], second["event_fingerprint"])
+		self.assertNotEqual(first["occurrence_id"], second["occurrence_id"])
+		self.assertNotEqual(first["event_id"], second["event_id"])
+		self.assertNotEqual(
+			RuleCoordinator._async_event_job_id(first),
+			RuleCoordinator._async_event_job_id(second),
+		)
+
+	def test_same_event_fingerprint_is_deduplicated_within_one_request(self):
+		"""The content fingerprint prevents duplicate scheduling within the current request."""
+		rule = frappe._dict(
+			name="Rule-Request-Dedupe",
+			version=1,
+			modified="2026-12-12 10:00:00",
+		)
+		doc = frappe._dict(
+			doctype="ToDo",
+			name=f"{self._test_prefix}-REQUEST-DEDUPE",
+			description="unchanged",
+		)
+		first = RuleCoordinator._build_async_event_payload(doc, rule, None, "Before Print")
+		second = RuleCoordinator._build_async_event_payload(doc, rule, None, "Before Print")
+		with mock.patch("flexirule.ruleflow.core.coordinator.frappe.enqueue") as enqueue:
+			self.assertTrue(
+				RuleCoordinator._enqueue_after_commit_once(
+					RuleCoordinator._async_event_job_id(first),
+					"flexirule.test.async_job",
+					dedupe_key=first["event_fingerprint"],
+					event_payload=first,
+				)
+			)
+			self.assertFalse(
+				RuleCoordinator._enqueue_after_commit_once(
+					RuleCoordinator._async_event_job_id(second),
+					"flexirule.test.async_job",
+					dedupe_key=second["event_fingerprint"],
+					event_payload=second,
+				)
+			)
+		enqueue.assert_called_once()
+		setattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, None)
+
 	def test_async_worker_rejects_rule_changed_after_event_dispatch(self):
 		"""An event must not execute against a different rule definition."""
 		rule = self.create_async_test_rule("Async Stale Rule", "On Change")
@@ -745,14 +803,14 @@ class TestRuleCoordinator(FrappeTestCase):
 			"planned_date": "2026-12-11",
 			"starts_at": "2026-12-11 10:30:00",
 			"reminder_time": "01:15:00",
-			"duration_seconds": "3600",
+			"duration_seconds": "1.75",
 			"amount": "12.50",
 			"items": [
 				{
 					"doctype": "Child Row",
 					"name": "CHILD-1",
 					"service_date": "2026-12-10",
-					"elapsed_seconds": "75",
+					"elapsed_seconds": "75.125",
 				}
 			],
 		}
@@ -766,7 +824,7 @@ class TestRuleCoordinator(FrappeTestCase):
 		self.assertIsInstance(restored["planned_date"], datetime.date)
 		self.assertIsInstance(restored["starts_at"], datetime.datetime)
 		self.assertIsInstance(restored["reminder_time"], datetime.timedelta)
-		self.assertEqual(restored["duration_seconds"], 3600)
+		self.assertAlmostEqual(restored["duration_seconds"], 1.75)
 		self.assertIsInstance(restored["amount"], float)
 		self.assertIsInstance(restored["items"][0]["service_date"], datetime.date)
-		self.assertEqual(restored["items"][0]["elapsed_seconds"], 75)
+		self.assertAlmostEqual(restored["items"][0]["elapsed_seconds"], 75.125)
