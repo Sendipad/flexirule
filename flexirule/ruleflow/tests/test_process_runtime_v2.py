@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
+from frappe.utils import CallbackManager
 from rq.job import JobStatus
 
 from flexirule.ruleflow.core.action_handlers.process import ProcessHandler
@@ -278,6 +279,44 @@ class TestProcessRuntimeV2(FrappeTestCase):
 		)
 		self.assertTrue(enqueue.call_args.kwargs["enqueue_after_commit"])
 		self.assertEqual(len(enqueue.call_args.kwargs["jobs"]), 2)
+
+	def test_frappe_native_defer_scope_nests_and_discards_escaping_exception(self):
+		"""Frappe 16's native helper merges successful nested scopes and discards failed ones."""
+		try:
+			from frappe.utils.background_jobs import defer_enqueue_after_commit
+		except ImportError:
+			self.skipTest("Frappe 15 uses the enqueue_after_commit fallback.")
+
+		after_commit = CallbackManager()
+		outer_callback = Mock()
+		inner_callback = Mock()
+		with patch.object(frappe.db, "after_commit", after_commit):
+			with defer_enqueue_after_commit():
+				outer_scope = frappe.local.deferred_enqueue_after_commit
+				outer_scope.add(outer_callback)
+				with defer_enqueue_after_commit():
+					inner_scope = frappe.local.deferred_enqueue_after_commit
+					inner_scope.add(inner_callback)
+
+				self.assertEqual(len(outer_scope._functions), 2)
+				self.assertEqual(len(after_commit._functions), 0)
+
+			self.assertEqual(len(after_commit._functions), 2)
+			after_commit.run()
+
+		outer_callback.assert_called_once()
+		inner_callback.assert_called_once()
+
+		rollback_callbacks = CallbackManager()
+		cancelled_callback = Mock()
+		with patch.object(frappe.db, "after_commit", rollback_callbacks):
+			with self.assertRaisesRegex(RuntimeError, "abort nested workflow"):
+				with defer_enqueue_after_commit():
+					frappe.local.deferred_enqueue_after_commit.add(cancelled_callback)
+					raise RuntimeError("abort nested workflow")
+
+		self.assertEqual(rollback_callbacks._functions, [])
+		cancelled_callback.assert_not_called()
 
 	def test_transactional_process_uses_native_frappe_defer_scope_through_savepoint_release(self):
 		"""Frappe 16's native deferral scope must remain active until RELEASE succeeds."""

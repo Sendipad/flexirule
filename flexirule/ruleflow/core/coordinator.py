@@ -308,7 +308,10 @@ class RuleCoordinator:
 		nested Process savepoint semantics; it does not replace Frappe's callback manager.
 		The active Process executor composes it with Frappe's native v16 enqueue scope
 		when available. The v15 fallback registers one native after-commit batch callback.
-		The caller must keep its SQL savepoint open until this context manager exits.
+		The batch dispatcher remains intentional: it aggregates multiple event jobs into
+		one callback and owns FlexiRule's per-child fan-out retry/idempotency policy, which
+		Frappe's deferral helper does not provide. The caller must keep its SQL savepoint
+		open until this context manager exits.
 		"""
 		scopes = getattr(frappe.local, RuleCoordinator.LOCAL_ASYNC_DISPATCH_SCOPES_KEY, None)
 		if not isinstance(scopes, list):
