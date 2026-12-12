@@ -558,7 +558,6 @@ class TestRuleCoordinator(FrappeTestCase):
 		self.assertTrue(enqueue.call_args.kwargs["deduplicate"])
 		after_rollback.add.call_args.args[0]()
 
-
 	def test_native_after_commit_enqueue_is_cancelled_on_full_rollback(self):
 		"""Frappe's real CallbackManager does not execute deferred enqueue callbacks on rollback."""
 

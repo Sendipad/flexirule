@@ -217,7 +217,7 @@ class TestProcessRuntimeV2(FrappeTestCase):
 			action_id="process-dry-run",
 			next_step_if_true="next",
 		)
-		context = {"doc": None, "vars": {}}
+		context: dict[str, Any] = {"doc": None, "vars": {}}
 		engine = Mock()
 		engine._get_action_config.return_value = {"field": "amount"}
 
