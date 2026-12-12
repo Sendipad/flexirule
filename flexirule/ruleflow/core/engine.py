@@ -16,7 +16,7 @@ import time
 import traceback
 import uuid
 from concurrent.futures import TimeoutError as FuturesTimeoutError
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 
 import frappe
 import jsonschema
@@ -1206,33 +1206,43 @@ class RuleEngine:
 				use_savepoint = op_def and op_def.transactional
 				savepoint_name = f"process_{process_doc.name}_{operation}_{attempt}"
 
+				# A Process savepoint is a rollback boundary. Buffer async document events
+				# raised by its writes until this operation has succeeded and released it.
 				if use_savepoint:
-					frappe.db.savepoint(savepoint_name)
+					from flexirule.ruleflow.core.coordinator import RuleCoordinator
 
-				try:
-					# Call the Process execute method
-					result = process_doc.execute(context, func=operation, config=config)
+					dispatch_scope = RuleCoordinator._defer_async_dispatch()
+				else:
+					dispatch_scope = nullcontext()
 
-					# 3. Runtime Contract: output_schema validation
-					if op_def and op_def.output_schema:
-						self._validate_output_against_schema(result, op_def.output_schema, operation)
-
+				with dispatch_scope:
 					if use_savepoint:
-						frappe.db.release_savepoint(savepoint_name)
+						frappe.db.savepoint(savepoint_name)
 
-					return result
+					try:
+						# Call the Process execute method
+						result = process_doc.execute(context, func=operation, config=config)
 
-				except Exception:
-					if use_savepoint:
-						try:
-							frappe.db.rollback(save_point=savepoint_name)
-							self._log(
-								"INFO",
-								_("Rolled back to savepoint for {0}:{1}").format(process_doc.name, operation),
-							)
-						except Exception:
-							pass  # Savepoint might not exist
-					raise
+						# 3. Runtime Contract: output_schema validation
+						if op_def and op_def.output_schema:
+							self._validate_output_against_schema(result, op_def.output_schema, operation)
+
+						if use_savepoint:
+							frappe.db.release_savepoint(savepoint_name)
+
+						return result
+
+					except Exception:
+						if use_savepoint:
+							try:
+								frappe.db.rollback(save_point=savepoint_name)
+								self._log(
+									"INFO",
+									_("Rolled back to savepoint for {0}:{1}").format(process_doc.name, operation),
+								)
+							except Exception:
+								pass  # Savepoint might not exist
+						raise
 
 			except Exception as e:
 				last_error = e
