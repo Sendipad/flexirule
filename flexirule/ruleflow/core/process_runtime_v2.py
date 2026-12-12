@@ -256,8 +256,10 @@ class ProcessOperationExecutor:
 			if isinstance(doc, dict):
 				state["doc_kind"] = "dict"
 				state["doc_value"] = copy.deepcopy(doc)
-			elif doc is not None and callable(getattr(doc, "as_dict", None)) and callable(
-				getattr(doc, "set", None)
+			elif (
+				doc is not None
+				and callable(getattr(doc, "as_dict", None))
+				and callable(getattr(doc, "set", None))
 			):
 				state["doc_kind"] = "document"
 				state["doc_value"] = copy.deepcopy(doc.as_dict(no_private_properties=True))
