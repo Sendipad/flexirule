@@ -32,6 +32,8 @@ This directory contains the complete, production-oriented software audit reports
     - Master list of all audited findings with stable IDs (`FR-SEC-xxx`, `FR-ENGINE-xxx`, `FR-FE-xxx`, `FR-PROC-xxx`, `FR-DATA-xxx`, `FR-PERF-xxx`, `FR-DOC-xxx`), severity levels, locations, and confidence ratings.
 13. [Remediation Plan](remediation-plan.md)
     - Actionable roadmap categorizing fixes into Immediate (Blocking), Pre-RC/Production, Post-RC, and Long-Term Architectural Enhancements.
+14. [Frappe v16 Transaction and Background-Job Compatibility](frappe-v16-transaction-and-background-job-compatibility.md)
+    - Transaction vs savepoint semantics, native deferred enqueue scopes, job lifecycle capabilities, v16 hook restrictions, and a staged FlexiRule migration checklist.
 
 ---
 
