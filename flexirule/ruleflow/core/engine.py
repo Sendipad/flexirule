@@ -1239,7 +1239,9 @@ class RuleEngine:
 								frappe.db.rollback(save_point=savepoint_name)
 								self._log(
 									"INFO",
-									_("Rolled back to savepoint for {0}:{1}").format(process_doc.name, operation),
+									_("Rolled back to savepoint for {0}:{1}").format(
+										process_doc.name, operation
+									),
 								)
 							except Exception:
 								pass  # Savepoint might not exist
