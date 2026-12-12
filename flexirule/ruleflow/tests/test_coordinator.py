@@ -688,7 +688,10 @@ class TestRuleCoordinator(FrappeTestCase):
 		process_doc.get_operation = get_operation
 		process_doc.execute = succeed_after_scheduling
 
-		with mock.patch("flexirule.ruleflow.core.coordinator.frappe.enqueue") as enqueue:
+		with (
+			mock.patch("flexirule.ruleflow.core.coordinator.frappe.enqueue") as enqueue,
+			mock.patch.object(frappe.db, "savepoint", wraps=frappe.db.savepoint) as savepoint,
+		):
 			result = engine._call_process_with_retry(
 				process_doc, "Test Operation", {}, {"doc": None}, retry_count=0, timeout=30
 			)
@@ -696,6 +699,8 @@ class TestRuleCoordinator(FrappeTestCase):
 		self.assertEqual(result, {"success": True})
 		enqueue.assert_called_once()
 		self.assertTrue(enqueue.call_args.kwargs["enqueue_after_commit"])
+		savepoint.assert_called_once()
+		self.assertRegex(savepoint.call_args.args[0], r"^fr_process_[0-9a-f]{32}$")
 
 	def test_dry_run_suppresses_async_dispatch(self):
 		"""Async jobs raised by document hooks during a dry-run must be suppressed."""
