@@ -557,7 +557,6 @@ class TestRuleCoordinator(FrappeTestCase):
 		self.assertTrue(enqueue.call_args.kwargs["deduplicate"])
 		after_rollback.add.call_args.args[0]()
 
-
 	def test_identical_snapshots_have_distinct_event_occurrence_ids(self):
 		"""Two legitimate identical lifecycle events must not collapse into one RQ job."""
 		rule = frappe._dict(
