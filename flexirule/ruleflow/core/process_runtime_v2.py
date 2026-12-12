@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import uuid
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import nullcontext
 from typing import Any, ClassVar, Literal, cast
 
 import frappe
@@ -259,7 +259,7 @@ class ProcessOperationExecutor:
 		use_savepoint = bool((invocation.capabilities or {}).get("transactional"))
 		savepoint_name = f"fr_process_{uuid.uuid4().hex}"
 		savepoint_created = False
-		dispatch_scope: AbstractContextManager[None] = nullcontext()
+		dispatch_scope = nullcontext()
 		if use_savepoint:
 			from flexirule.ruleflow.core.coordinator import RuleCoordinator
 
@@ -273,7 +273,9 @@ class ProcessOperationExecutor:
 					frappe.db.savepoint(savepoint_name)
 					savepoint_created = True
 
-				raw_result = OperationAdapterRegistry.execute(invocation.adapter_key, invocation, process_doc)
+				raw_result = OperationAdapterRegistry.execute(
+					invocation.adapter_key, invocation, process_doc
+				)
 				result = self.normalize_result(raw_result)
 				self.validate_result(invocation, result)
 				payload = result.as_dict()

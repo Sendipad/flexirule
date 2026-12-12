@@ -196,7 +196,9 @@ class ActionHandler(ABC):
 			# Preserve that fact on the original context so RuleEngine will not repeat it.
 			processed_actions = dry_run_context.get("_process_post_processed_action_ids")
 			if processed_actions:
-				context.setdefault("_process_post_processed_action_ids", set()).update(processed_actions)
+				context.setdefault("_process_post_processed_action_ids", set()).update(
+					processed_actions
+				)
 			return result
 		if behavior != "simulate":
 			raise RuntimeError(

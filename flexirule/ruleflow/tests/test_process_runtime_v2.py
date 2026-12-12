@@ -3,6 +3,8 @@
 
 from unittest.mock import Mock, patch
 
+from typing import Any
+
 import frappe
 from frappe.tests.utils import FrappeTestCase
 from rq.job import JobStatus
