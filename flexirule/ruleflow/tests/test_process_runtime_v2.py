@@ -307,9 +307,7 @@ class TestProcessRuntimeV2(FrappeTestCase):
 
 		def execute_and_schedule(*_args):
 			frappe.db.set_value("ToDo", doc.name, "description", "inside process")
-			RuleCoordinator.execute_single_rule(
-				event_doc, async_rule, event_name="On Change"
-			)
+			RuleCoordinator.execute_single_rule(event_doc, async_rule, event_name="On Change")
 			RuleCoordinator._enqueue_after_commit_once(
 				"event-failure-two", "flexirule.test.async_job", queue="default"
 			)
