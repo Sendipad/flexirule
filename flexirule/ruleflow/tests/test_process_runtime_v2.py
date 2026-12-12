@@ -204,6 +204,36 @@ class TestProcessRuntimeV2(FrappeTestCase):
 		setattr(frappe.local, RuleCoordinator.LOCAL_ASYNC_DISPATCH_SCOPES_KEY, None)
 		setattr(frappe.local, RuleCoordinator.LOCAL_SUPPRESS_ASYNC_DISPATCH_DEPTH_KEY, 0)
 
+	def test_process_dry_run_leaves_shared_result_postprocessing_to_rule_engine(self):
+		"""Dry-run result mutations must target the engine's original context, not its copy."""
+		handler = ProcessHandler()
+		executor = handler.executor
+		invocation = self._invocation()
+		invocation.context.dry_run = True
+		action = frappe._dict(
+			process_name="Validation",
+			operation="value_in_range",
+			config="{}",
+			action_id="process-dry-run",
+			next_step_if_true="next",
+		)
+		context = {"doc": None, "vars": {}}
+		engine = Mock()
+		engine._get_action_config.return_value = {"field": "amount"}
+
+		with (
+			patch.object(executor, "build_invocation", return_value=(invocation, object())),
+			patch.object(executor, "validate_invocation"),
+			patch.object(OperationAdapterRegistry, "execute") as adapter_execute,
+		):
+			result, next_id = handler.execute_dry_run(action, context, engine)
+
+		self.assertEqual(next_id, "next")
+		self.assertEqual(result["status"], "skipped")
+		adapter_execute.assert_not_called()
+		engine._post_process_action_result.assert_not_called()
+		self.assertNotIn("_process_post_processed_action_ids", context)
+
 	def test_process_handler_active_v2_path_wraps_execution_and_postprocessing(self):
 		"""The real ProcessHandler delegates transactional work to the v2 savepoint boundary."""
 		executor = ProcessHandler.executor

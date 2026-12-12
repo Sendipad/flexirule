@@ -102,6 +102,10 @@ class ProcessHandler(ActionHandler):
 		action_key = getattr(action, "action_id", None) or getattr(action, "name", None) or id(action)
 
 		def post_process(result):
+			# Dry-run handlers execute against a copied context. Let RuleEngine apply
+			# the simulated result to its original context after the handler returns.
+			if context.get("dry_run") or context.get("_dry_run"):
+				return
 			engine._post_process_action_result(action, result, context)
 			context.setdefault("_process_post_processed_action_ids", set()).add(action_key)
 

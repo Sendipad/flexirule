@@ -12,6 +12,7 @@ from unittest import mock
 
 import frappe
 from frappe.tests.utils import FrappeTestCase
+from frappe.utils import CallbackManager
 
 from flexirule.ruleflow.core.coordinator import RuleCoordinator
 from flexirule.ruleflow.core.engine import RuleEngine
@@ -556,6 +557,66 @@ class TestRuleCoordinator(FrappeTestCase):
 		self.assertTrue(enqueue.call_args.kwargs["enqueue_after_commit"])
 		self.assertTrue(enqueue.call_args.kwargs["deduplicate"])
 		after_rollback.add.call_args.args[0]()
+
+
+	def test_native_after_commit_enqueue_is_cancelled_on_full_rollback(self):
+		"""Frappe's real CallbackManager does not execute deferred enqueue callbacks on rollback."""
+
+		class FakeQueue:
+			count = 0
+
+			def __init__(self):
+				self.enqueued = []
+
+			def enqueue_call(self, *args, **kwargs):
+				self.enqueued.append((args, kwargs))
+
+		queue = FakeQueue()
+		commit_callbacks = CallbackManager()
+		rollback_callbacks = CallbackManager()
+		job_id = f"flexirule_native_after_commit_{self._test_prefix}"
+
+		with (
+			mock.patch.object(frappe.db, "after_commit", commit_callbacks),
+			mock.patch.object(frappe.db, "after_rollback", rollback_callbacks),
+			mock.patch("frappe.utils.background_jobs.get_queue", return_value=queue),
+		):
+			self.assertTrue(
+				RuleCoordinator._enqueue_after_commit_once(
+					job_id, "flexirule.test.async_job", queue="default"
+				)
+			)
+			# frappe.enqueue has resolved the queue and registered the native callback,
+			# but it has not submitted the job yet.
+			self.assertEqual(queue.enqueued, [])
+			self.assertGreater(len(commit_callbacks._functions), 0)
+
+			# This is the callback-manager behavior used by Database.rollback():
+			# it resets after_commit before invoking after_rollback callbacks.
+			commit_callbacks.reset()
+			rollback_callbacks.run()
+			self.assertEqual(queue.enqueued, [])
+			self.assertNotIn(
+				job_id,
+				getattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, set()) or set(),
+			)
+
+		# A committed transaction runs the same registered callback and submits once.
+		queue = FakeQueue()
+		commit_callbacks = CallbackManager()
+		rollback_callbacks = CallbackManager()
+		with (
+			mock.patch.object(frappe.db, "after_commit", commit_callbacks),
+			mock.patch.object(frappe.db, "after_rollback", rollback_callbacks),
+			mock.patch("frappe.utils.background_jobs.get_queue", return_value=queue),
+		):
+			RuleCoordinator._enqueue_after_commit_once(
+				f"{job_id}_commit", "flexirule.test.async_job", queue="default"
+			)
+			commit_callbacks.run()
+
+		self.assertEqual(len(queue.enqueued), 1)
+		setattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, None)
 
 	def test_identical_snapshots_have_distinct_event_occurrence_ids(self):
 		"""Two legitimate identical lifecycle events must not collapse into one RQ job."""
