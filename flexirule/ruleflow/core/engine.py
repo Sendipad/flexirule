@@ -1204,7 +1204,7 @@ class RuleEngine:
 
 				# 2. Runtime Contract: transactional (wrap in savepoint)
 				use_savepoint = op_def and op_def.transactional
-				savepoint_name = f"process_{process_doc.name}_{operation}_{attempt}"
+				savepoint_name = f"fr_process_{uuid.uuid4().hex}"
 
 				# A Process savepoint is a rollback boundary. Buffer async document events
 				# raised by its writes until this operation has succeeded and released it.
