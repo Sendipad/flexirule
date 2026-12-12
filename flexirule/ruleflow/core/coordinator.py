@@ -295,7 +295,7 @@ class RuleCoordinator:
 			scopes = []
 			setattr(frappe.local, RuleCoordinator.LOCAL_ASYNC_DISPATCH_SCOPES_KEY, scopes)
 
-		scope = {}
+		scope: dict[Any, dict[str, Any]] = {}
 		scopes.append(scope)
 		try:
 			yield
@@ -304,9 +304,7 @@ class RuleCoordinator:
 				scopes.pop()
 			pending = getattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, None)
 			if isinstance(pending, set):
-				pending.difference_update(
-					job["job_id"] for job in scope.values() if job.get("job_id")
-				)
+				pending.difference_update(job["job_id"] for job in scope.values() if job.get("job_id"))
 			raise
 		else:
 			if scopes and scopes[-1] is scope:
