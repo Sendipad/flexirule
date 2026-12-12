@@ -1,6 +1,7 @@
 # Copyright (c) 2026, FlexiRule and contributors
 # For license information, please see license.txt
 
+from contextlib import contextmanager
 from typing import Any
 from unittest.mock import Mock, patch
 
@@ -277,6 +278,180 @@ class TestProcessRuntimeV2(FrappeTestCase):
 		)
 		self.assertTrue(enqueue.call_args.kwargs["enqueue_after_commit"])
 		self.assertEqual(len(enqueue.call_args.kwargs["jobs"]), 2)
+
+	def test_transactional_process_uses_native_frappe_defer_scope_through_savepoint_release(self):
+		"""Frappe 16's native deferral scope must remain active until RELEASE succeeds."""
+		executor = ProcessOperationExecutor()
+		invocation = self._invocation()
+		invocation.capabilities["transactional"] = True
+		action = _Action(is_async=0)
+		context = {"doc": frappe._dict({"doctype": "ToDo", "name": "NATIVE-SCOPE"}), "vars": {}}
+		events = []
+
+		@contextmanager
+		def native_scope():
+			events.append("native-enter")
+			try:
+				yield
+			except BaseException:
+				events.append("native-cancel")
+				raise
+			else:
+				events.append("native-release")
+
+		def execute_and_schedule(*_args):
+			RuleCoordinator._enqueue_after_commit_once(
+				"native-scope-job", "flexirule.test.async_job", queue="default"
+			)
+			return {"ok": True}
+
+		try:
+			with (
+				patch.object(executor, "build_invocation", return_value=(invocation, object())),
+				patch.object(OperationAdapterRegistry, "execute", side_effect=execute_and_schedule),
+				patch(
+					"frappe.utils.background_jobs.defer_enqueue_after_commit",
+					native_scope,
+					create=True,
+				),
+				patch(
+					"flexirule.ruleflow.core.coordinator.frappe.enqueue",
+					side_effect=lambda *_args, **_kwargs: events.append("enqueue"),
+				),
+				patch.object(
+					frappe.db, "savepoint", side_effect=lambda *_args, **_kwargs: events.append("savepoint")
+				),
+				patch.object(
+					frappe.db, "release_savepoint", side_effect=lambda *_args, **_kwargs: events.append("release")
+				),
+			):
+				executor.execute(action, context, {"field": "amount"})
+		finally:
+			setattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, None)
+			setattr(frappe.local, RuleCoordinator.LOCAL_ASYNC_DISPATCH_SCOPES_KEY, None)
+
+		self.assertEqual(
+			events,
+			["native-enter", "savepoint", "enqueue", "release", "native-release"],
+		)
+
+	def test_native_frappe_defer_scope_discards_batch_when_savepoint_release_fails(self):
+		"""A failed savepoint release must not release the v16 held enqueue callback."""
+		executor = ProcessOperationExecutor()
+		invocation = self._invocation()
+		invocation.capabilities["transactional"] = True
+		action = _Action(is_async=0)
+		context = {"doc": frappe._dict({"doctype": "ToDo", "name": "NATIVE-ROLLBACK"}), "vars": {}}
+		events = []
+
+		@contextmanager
+		def native_scope():
+			events.append("native-enter")
+			try:
+				yield
+			except BaseException:
+				events.append("native-cancel")
+				raise
+			else:
+				events.append("native-release")
+
+		def execute_and_schedule(*_args):
+			RuleCoordinator._enqueue_after_commit_once(
+				"native-rollback-job", "flexirule.test.async_job", queue="default"
+			)
+			return {"ok": True}
+
+		def fail_release(*_args, **_kwargs):
+			events.append("release-failed")
+			raise RuntimeError("release failed")
+
+		try:
+			with (
+				patch.object(executor, "build_invocation", return_value=(invocation, object())),
+				patch.object(OperationAdapterRegistry, "execute", side_effect=execute_and_schedule),
+				patch(
+					"frappe.utils.background_jobs.defer_enqueue_after_commit",
+					native_scope,
+					create=True,
+				),
+				patch(
+					"flexirule.ruleflow.core.coordinator.frappe.enqueue",
+					side_effect=lambda *_args, **_kwargs: events.append("enqueue"),
+				),
+				patch.object(
+					frappe.db, "savepoint", side_effect=lambda *_args, **_kwargs: events.append("savepoint")
+				),
+				patch.object(frappe.db, "release_savepoint", side_effect=fail_release),
+				patch.object(
+					frappe.db, "rollback", side_effect=lambda *_args, **_kwargs: events.append("rollback")
+				),
+			):
+				with self.assertRaisesRegex(RuntimeError, "release failed"):
+					executor.execute(action, context, {"field": "amount"})
+		finally:
+			setattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, None)
+			setattr(frappe.local, RuleCoordinator.LOCAL_ASYNC_DISPATCH_SCOPES_KEY, None)
+
+		self.assertEqual(
+			events,
+			[
+				"native-enter",
+				"savepoint",
+				"enqueue",
+				"release-failed",
+				"rollback",
+				"native-cancel",
+			],
+		)
+
+	def test_transactional_process_failure_restores_context_vars_and_document_memory(self):
+		"""SQL rollback must also restore caller-owned Python context and Document state."""
+		executor = ProcessHandler.executor
+		invocation = self._invocation()
+		invocation.capabilities["transactional"] = True
+		doc = frappe.get_doc({"doctype": "ToDo", "description": "before Process"})
+		doc.insert(ignore_permissions=True)
+		variables = {"existing": {"state": "before Process"}}
+		context = {"doc": doc, "vars": variables}
+		invocation.context.doc = doc
+		invocation.context.vars = variables
+		invocation.context.raw_context = context
+		action = frappe._dict(
+			process_name="Validation",
+			operation="value_in_range",
+			config="{}",
+			action_id="process-memory-rollback",
+		)
+		engine = Mock()
+		engine._get_action_config.return_value = {"field": "amount"}
+
+		def mutate_then_fail(_action, _result, post_context):
+			post_context["vars"]["existing"]["state"] = "failed post-processing"
+			post_context["vars"]["leaked"] = True
+			post_context["doc"].set("description", "failed post-processing")
+			raise RuntimeError("post-processing failed")
+
+		engine._post_process_action_result.side_effect = mutate_then_fail
+
+		def mutate_operation(*_args):
+			invocation.context.vars["operation_leak"] = True
+			invocation.context.doc.set("description", "failed operation")
+			frappe.db.set_value("ToDo", doc.name, "description", "database write")
+			return {"ok": True}
+
+		with (
+			patch.object(executor, "build_invocation", return_value=(invocation, object())),
+			patch.object(OperationAdapterRegistry, "execute", side_effect=mutate_operation),
+		):
+			with self.assertRaisesRegex(RuntimeError, "post-processing failed"):
+				ProcessHandler().execute(action, context, engine)
+
+		self.assertIs(context["vars"], variables)
+		self.assertEqual(context["vars"], {"existing": {"state": "before Process"}})
+		self.assertIs(context["doc"], doc)
+		self.assertEqual(doc.description, "before Process")
+		self.assertEqual(frappe.db.get_value("ToDo", doc.name, "description"), "before Process")
+		self.assertNotIn("_process_post_processed_action_ids", context)
 
 	def test_process_dispatch_registration_failure_rolls_back_v2_savepoint(self):
 		"""A failed batch registration rolls back Process DB writes before RuleEngine retries."""
