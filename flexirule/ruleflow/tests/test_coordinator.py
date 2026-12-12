@@ -581,6 +581,49 @@ class TestRuleCoordinator(FrappeTestCase):
 			RuleCoordinator._async_event_job_id(second),
 		)
 
+
+	def test_identical_events_in_separate_transactions_are_queued_separately(self):
+		"""The same snapshot in a later transaction is a new occurrence, not a duplicate."""
+		rule = frappe._dict(
+			name="Rule-Separate-Transactions",
+			version=1,
+			modified="2026-12-12 10:00:00",
+		)
+		doc = frappe._dict(
+			doctype="ToDo",
+			name=f"{self._test_prefix}-SEPARATE-TRANSACTIONS",
+			description="unchanged",
+		)
+		first = RuleCoordinator._build_async_event_payload(doc, rule, None, "Before Print")
+		second = RuleCoordinator._build_async_event_payload(doc, rule, None, "Before Print")
+
+		with mock.patch("flexirule.ruleflow.core.coordinator.frappe.enqueue") as enqueue:
+			self.assertTrue(
+				RuleCoordinator._enqueue_after_commit_once(
+					RuleCoordinator._async_event_job_id(first),
+					"flexirule.test.async_job",
+					dedupe_key=first["event_fingerprint"],
+					event_payload=first,
+				)
+			)
+			# Simulate after-commit cleanup and request-local state reset before dispatching
+			# the same document/event again in a separate transaction.
+			setattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, None)
+			self.assertTrue(
+				RuleCoordinator._enqueue_after_commit_once(
+					RuleCoordinator._async_event_job_id(second),
+					"flexirule.test.async_job",
+					dedupe_key=second["event_fingerprint"],
+					event_payload=second,
+				)
+			)
+
+		self.assertEqual(enqueue.call_count, 2)
+		self.assertNotEqual(
+			enqueue.call_args_list[0].kwargs["job_id"],
+			enqueue.call_args_list[1].kwargs["job_id"],
+		)
+
 	def test_same_event_fingerprint_is_deduplicated_within_one_request(self):
 		"""The content fingerprint prevents duplicate scheduling within the current request."""
 		rule = frappe._dict(
