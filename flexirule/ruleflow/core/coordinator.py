@@ -13,12 +13,13 @@ import hashlib
 import json
 import re
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from typing import Any, ClassVar, cast
 
 import frappe
 from frappe import _
-from frappe.utils import cast_fieldtype, cint, flt
+from frappe.utils import cint
+from frappe.utils.data import cast as frappe_cast, flt
 
 
 def _clone_dry_run_context(context: dict) -> dict:
@@ -249,7 +250,7 @@ class RuleCoordinator:
 					RuleCoordinator._restore_snapshot_field_types(row, df.options) for row in value
 				]
 			elif df.fieldtype == "Duration":
-				# Frappe stores Duration as integer seconds; cast_fieldtype does not handle it.
+				# Frappe's native cast mapping does not include Duration.
 				restored[fieldname] = flt(value)
 			elif df.fieldtype in {
 				"Currency",
@@ -261,13 +262,13 @@ class RuleCoordinator:
 				"Datetime",
 				"Time",
 			}:
-				restored[fieldname] = cast_fieldtype(df.fieldtype, value, show_warning=False)
+				restored[fieldname] = frappe_cast(df.fieldtype, value)
 
 		# These standard fields are not included in Meta.fields but are native Datetime values.
 		for fieldname in ("creation", "modified"):
 			value = restored.get(fieldname)
 			if value not in (None, ""):
-				restored[fieldname] = cast_fieldtype("Datetime", value, show_warning=False)
+				restored[fieldname] = frappe_cast("Datetime", value)
 
 		return restored
 
@@ -283,14 +284,30 @@ class RuleCoordinator:
 			setattr(frappe.local, RuleCoordinator.LOCAL_SUPPRESS_ASYNC_DISPATCH_DEPTH_KEY, depth)
 
 	@staticmethod
+	def _defer_frappe_enqueue_after_commit():
+		"""Return Frappe's native v16 enqueue scope, or the v15 no-op fallback.
+
+		Frappe 15 still uses enqueue_after_commit=True against db.after_commit. The
+		FlexiRule dispatch scope registers one batch callback for that version.
+		Frappe 16 additionally scopes those callbacks natively across nested Process
+		operations and discards them when an exception escapes the scope.
+		"""
+		try:
+			from frappe.utils.background_jobs import defer_enqueue_after_commit
+		except ImportError:
+			return nullcontext()
+		return defer_enqueue_after_commit()
+
+	@staticmethod
 	@contextmanager
 	def _defer_async_dispatch():
-		"""Buffer async jobs across a FlexiRule-owned savepoint scope.
+		"""Buffer FlexiRule jobs across a Process savepoint scope.
 
-		Nested scopes merge into their parent. The outermost successful scope registers
-		one Frappe after-commit dispatcher job, so queue-registration failure cannot leave
-		partially registered callbacks for individual child jobs. The caller must keep
-		its SQL savepoint open until this context manager exits.
+		This scope owns FlexiRule-specific batching, request-local deduplication and
+		nested Process savepoint semantics; it does not replace Frappe's callback manager.
+		The active Process executor composes it with Frappe's native v16 enqueue scope
+		when available. The v15 fallback registers one native after-commit batch callback.
+		The caller must keep its SQL savepoint open until this context manager exits.
 		"""
 		scopes = getattr(frappe.local, RuleCoordinator.LOCAL_ASYNC_DISPATCH_SCOPES_KEY, None)
 		if not isinstance(scopes, list):

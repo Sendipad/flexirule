@@ -931,3 +931,34 @@ class TestRuleCoordinator(FrappeTestCase):
 		self.assertIsInstance(restored["amount"], float)
 		self.assertIsInstance(restored["items"][0]["service_date"], datetime.date)
 		self.assertAlmostEqual(restored["items"][0]["elapsed_seconds"], 75.125)
+
+	def test_snapshot_rehydration_uses_supported_frappe_cast(self):
+		"""Snapshot restoration uses frappe.utils.data.cast rather than deprecated cast_fieldtype."""
+		from frappe.utils.data import cast as native_cast
+
+		metadata = {
+			"Parent": frappe._dict(
+				fields=[
+					frappe._dict(fieldname="enabled", fieldtype="Check"),
+					frappe._dict(fieldname="quantity", fieldtype="Int"),
+				]
+			)
+		}
+		snapshot = {"doctype": "Parent", "enabled": "1", "quantity": "7"}
+
+		with (
+			mock.patch(
+				"flexirule.ruleflow.core.coordinator.frappe.get_meta",
+				side_effect=lambda doctype: metadata[doctype],
+			),
+			mock.patch(
+				"flexirule.ruleflow.core.coordinator.frappe_cast",
+				wraps=native_cast,
+			) as cast_value,
+		):
+			restored = RuleCoordinator._restore_snapshot_field_types(snapshot)
+
+		self.assertEqual(restored["enabled"], 1)
+		self.assertEqual(restored["quantity"], 7)
+		cast_value.assert_any_call("Check", "1")
+		cast_value.assert_any_call("Int", "7")

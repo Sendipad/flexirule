@@ -368,11 +368,10 @@ jobs:
 
   tests_frappe_16_nested_set:
     needs: changes
-    # Frappe 16 compatibility is an opt-in validation run, not a required PR/push check.
-    if: ${{ github.event_name == 'workflow_dispatch' && needs.changes.outputs.backend == 'true' }}
+    if: ${{ needs.changes.outputs.backend == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    name: Nested-set integration (Frappe 16)
+    name: Targeted server compatibility (Frappe 16)
 
     services:
       redis-cache:
@@ -464,10 +463,19 @@ jobs:
         env:
           CI: "Yes"
 
-      - name: Run nested-set integration tests
+      - name: Run targeted compatibility suites
         working-directory: /home/runner/frappe-bench
         run: |
+          set -euo pipefail
           bench --site test_site set-config allow_tests true
-          bench --site test_site run-tests --module flexirule.ruleflow.tests.test_fetch_records_tree_operators
+          for test_module in \
+            flexirule.ruleflow.tests.test_process_runtime_v2 \
+            flexirule.ruleflow.tests.test_coordinator \
+            flexirule.ruleflow.tests.test_audit_reproductions \
+            flexirule.ruleflow.tests.test_fetch_records_tree_operators; do
+            echo "::group::Frappe 16 compatibility: ${test_module}"
+            bench --site test_site run-tests --module "${test_module}"
+            echo "::endgroup::"
+          done
         env:
           TYPE: server
