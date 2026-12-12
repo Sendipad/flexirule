@@ -315,7 +315,7 @@ class TestProcessRuntimeV2(FrappeTestCase):
 					frappe.local.deferred_enqueue_after_commit.add(cancelled_callback)
 					raise RuntimeError("abort nested workflow")
 
-		self.assertEqual(rollback_callbacks._functions, [])
+		self.assertEqual(len(rollback_callbacks), 0)
 		cancelled_callback.assert_not_called()
 
 	def test_transactional_process_uses_native_frappe_defer_scope_through_savepoint_release(self):
