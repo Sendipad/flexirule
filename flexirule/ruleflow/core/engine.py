@@ -16,7 +16,7 @@ import time
 import traceback
 import uuid
 from concurrent.futures import TimeoutError as FuturesTimeoutError
-from contextlib import contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 
 import frappe
 import jsonschema
@@ -1208,6 +1208,7 @@ class RuleEngine:
 
 				# A Process savepoint is a rollback boundary. Buffer async document events
 				# raised by its writes until this operation has succeeded and released it.
+				dispatch_scope: AbstractContextManager[None]
 				if use_savepoint:
 					from flexirule.ruleflow.core.coordinator import RuleCoordinator
 
