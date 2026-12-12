@@ -238,10 +238,14 @@ class RuleCoordinator:
 					raise frappe.ValidationError(
 						_("Invalid child table snapshot for {0}.{1}.").format(resolved_doctype, fieldname)
 					)
+				if any(not isinstance(row, dict) for row in value):
+					raise frappe.ValidationError(
+						_("Invalid child row in async snapshot for {0}.{1}.").format(
+							resolved_doctype, fieldname
+						)
+					)
 				restored[fieldname] = [
-					RuleCoordinator._restore_snapshot_field_types(row, df.options)
-					for row in value
-					if isinstance(row, dict)
+					RuleCoordinator._restore_snapshot_field_types(row, df.options) for row in value
 				]
 			elif df.fieldtype == "Duration":
 				# Frappe stores Duration as integer seconds; cast_fieldtype does not handle it.
@@ -311,8 +315,16 @@ class RuleCoordinator:
 				# Keep jobs pending until every enclosing FlexiRule savepoint succeeds.
 				scopes[-1].update(scope)
 			else:
-				for job in scope.values():
-					RuleCoordinator._enqueue_async_job_after_commit(job)
+				try:
+					for job in scope.values():
+						RuleCoordinator._enqueue_async_job_after_commit(job)
+				except Exception:
+					pending = getattr(frappe.local, RuleCoordinator.LOCAL_PENDING_ASYNC_JOBS_KEY, None)
+					if isinstance(pending, set):
+						pending.difference_update(
+							job["job_id"] for job in scope.values() if job.get("job_id")
+						)
+					raise
 		finally:
 			if not scopes:
 				setattr(frappe.local, RuleCoordinator.LOCAL_ASYNC_DISPATCH_SCOPES_KEY, None)
